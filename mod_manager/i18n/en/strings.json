@@ -1,4 +1,7 @@
 {
+  "background_transparency": "Background transparency",
+  "background_transparency_help": "Set how much of the desktop shows through the main window. 0% is opaque and 100% is transparent. Changes apply when you save.",
+  "background_transparency_unavailable": "Background transparency is unavailable in this desktop session. The background stays opaque.",
   "trash_day_remaining": "1 day left",
   "cancel": "Cancel",
   "rename_recovering": "Recovering interrupted renames",

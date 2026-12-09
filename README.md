@@ -546,12 +546,14 @@ The dialog groups the settings into three compact bordered sections:
 | Section | Contains |
 |---|---|
 | Lists | Mods per page, Max mod name length, Max preset name length, Max label length |
-| Appearance | Theme, Accent colour, Text colour, Font family, Font size, Interface scale |
+| Appearance | Theme, Background transparency, Accent colour, Text colour, Font family, Font size, Interface scale |
 | Mods view | Mods view, Tile size, State column width |
 
 Values are validated on save; an out-of-range number is reported by label, for example `Mods per page must be between 1 and 1000.`
 
 `Interface scale` (`ui_scale_percent`) is applied through `QT_SCALE_FACTOR` at startup and needs the application restarted to take effect. `Font family` and `Font size` have a local preview in Settings and apply to the existing interface immediately after saving.
+
+**Background transparency** (`gui_background_transparency_percent`) controls the main window background from 0% (opaque) to 100% (transparent). **Save** applies the value immediately. The system title bar, text, and controls stay visible. The background stays opaque in desktop sessions without transparency support.
 
 The GUI theme, accent color, and text color all apply immediately when saved — no restart needed. While set to `system`, the GUI also follows live OS theme/accent changes without restarting.
 

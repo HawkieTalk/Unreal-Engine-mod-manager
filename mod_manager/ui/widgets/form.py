@@ -34,6 +34,8 @@ def read_field(widget: QtWidgets.QWidget):
         return widget.values()
     if isinstance(widget, QtWidgets.QCheckBox):
         return widget.isChecked()
+    if isinstance(widget, QtWidgets.QSpinBox):
+        return str(widget.value())
     if isinstance(widget, QtWidgets.QComboBox):
         return widget.currentData() if widget.property("usesChoiceData") else widget.currentText()
     return widget.text()
@@ -44,6 +46,8 @@ def write_field(widget: QtWidgets.QWidget, value) -> None:
         widget.set_values(value)
     elif isinstance(widget, QtWidgets.QCheckBox):
         widget.setChecked(bool(value))
+    elif isinstance(widget, QtWidgets.QSpinBox):
+        widget.setValue(int(value))
     elif isinstance(widget, QtWidgets.QComboBox):
         if widget.property("usesChoiceData"):
             widget.setCurrentIndex(widget.findData(value))
@@ -82,6 +86,12 @@ def build_field(spec: FieldSpec, value, parent=None) -> QtWidgets.QWidget:
         if value and widget.findText(str(value)) < 0:
             widget.addItem(str(value))
         widget.setCurrentText(str(value or ""))
+    elif spec.kind == INT and spec.suffix:
+        widget = QtWidgets.QSpinBox(parent)
+        widget.setRange(spec.minimum, spec.maximum)
+        widget.setSuffix(spec.suffix)
+        widget.setValue(int(value))
+        return fixed_size_policy(widget)
     elif spec.kind == COLOR:
         widget = QtWidgets.QLineEdit(str(value or ""), parent)
         widget.setReadOnly(True)
@@ -162,6 +172,8 @@ class FormBuilder:
 
         label = QtWidgets.QLabel(spec.label, self.host)
         label.setToolTip(spec.tooltip)
+        if spec.suffix:
+            label.setBuddy(field)
         label.setMinimumWidth(tokens.FORM_LABEL_MIN_WIDTH)
         return field, label, container
 

@@ -15,6 +15,19 @@ from tests.cli_support import CliEnvironment
 
 
 class CliRequestTests(CliEnvironment, unittest.TestCase):
+    def test_background_transparency_accepts_percentages_and_preserves_the_last_valid_value(self):
+        option = "--gui-background-transparency-percent"
+        key = "gui_background_transparency_percent"
+        for value in (0, 50, 100):
+            with self.subTest(value=value):
+                code, _output, errors = self.request(["settings", "set", option, str(value)])
+                self.assertEqual(code, 0, errors)
+                self.assertEqual(storage.load_config()[key], value)
+        for value in ("-1", "101", "broken"):
+            with self.subTest(value=value):
+                self.assertEqual(self.request(["settings", "set", option, value])[0], 2)
+                self.assertEqual(storage.load_config()[key], 100)
+
     def test_help_and_version_never_load_configuration(self):
         for argv in ([], ["help"], ["help", "mods", "toggle"], ["--help"], ["--version"], ["mods"], ["games"], ["presets"], ["settings"], ["broken"]):
             with self.subTest(argv=argv), patch("mod_manager.cli.load_config", side_effect=AssertionError("loaded")):

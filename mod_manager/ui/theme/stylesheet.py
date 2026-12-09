@@ -91,6 +91,7 @@ def build_stylesheet(palette: Palette) -> str:
         QScrollBar::add-page, QScrollBar::sub-page {{ background: transparent; }}
         QStatusBar {{ background: {palette.bg}; color: {palette.muted}; border-top: {tokens.BORDER_WIDTH}px solid {palette.border}; }}
         QStatusBar::item {{ border: none; }}
+        QWidget[windowBackground="true"] {{ background: transparent; }}
         QToolTip {{ background: {palette.tooltip_bg}; color: {palette.tooltip_fg}; border: {tokens.BORDER_WIDTH}px solid {palette.border}; padding: {tokens.SPACE_SM}px; }}
         QMenu, QMenuBar {{ background: {palette.menu}; color: {palette.field_fg}; }}
         QMenu {{ border: {tokens.BORDER_WIDTH}px solid {palette.menu_border}; padding: {tokens.SPACE_SM}px; }}

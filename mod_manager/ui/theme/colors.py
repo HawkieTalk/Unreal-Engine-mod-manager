@@ -137,6 +137,10 @@ def rgb_to_hex(red: int, green: int, blue: int) -> str:
     return "#%02x%02x%02x" % clamped
 
 
+def window_background_alpha(transparency: int) -> int:
+    return max(1, round(255 * (100 - transparency) / 100))
+
+
 def rgba_css(value: str, alpha: int) -> str:
     red, green, blue = hex_to_rgb(value)
     return f"rgba({red}, {green}, {blue}, {int(alpha)})"

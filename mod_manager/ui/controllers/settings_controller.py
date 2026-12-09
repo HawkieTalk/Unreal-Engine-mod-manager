@@ -73,7 +73,7 @@ class SettingsController(QtCore.QObject):
                 if spec.key in COLOR_ACTIONS:
                     key, icon_name, tooltip = COLOR_ACTIONS[spec.key]
                     action = (key, icon_name, tooltip, lambda k=spec.key: self.choose_color(k))
-                if spec.kind == INT and spec.depends_on is None:
+                if spec.kind == INT and spec.depends_on is None and not spec.suffix:
                     if pending_int is None:
                         pending_int = (spec, values[spec.key])
                     else:
@@ -116,6 +116,10 @@ class SettingsController(QtCore.QObject):
         layout.addWidget(self.toolbar)
         self.draft_status = QtWidgets.QLabel(t("all_saved"))
         layout.addWidget(self.draft_status)
+        self.transparency_notice = QtWidgets.QLabel(t("background_transparency_unavailable"))
+        self.transparency_notice.setWordWrap(True)
+        self.transparency_notice.hide()
+        layout.addWidget(self.transparency_notice)
         trash_actions = IconToolbar(self.page)
         self.trash_toolbar = trash_actions
         trash_section = trash_actions.add_section("trash", t("trash"))
@@ -123,7 +127,7 @@ class SettingsController(QtCore.QObject):
                                       lambda: self.window.trash.empty())
         layout.addWidget(trash_actions)
         for field in self.fields.values():
-            signal = next((getattr(field, name) for name in ("changed", "toggled", "currentTextChanged", "textChanged")
+            signal = next((getattr(field, name) for name in ("changed", "toggled", "currentTextChanged", "valueChanged", "textChanged")
                            if hasattr(field, name)), None)
             if signal is not None:
                 signal.connect(self.update_dirty)
@@ -135,6 +139,9 @@ class SettingsController(QtCore.QObject):
         self.draft_status.setText(t("unsaved_changes") if dirty else t("all_saved"))
         if hasattr(self.window, "workspace"):
             self.window.workspace.set_dirty("settings", dirty)
+
+    def set_transparency_available(self, available: bool) -> None:
+        self.transparency_notice.setVisible(not available)
 
     def _preview_badge(self, tooltip: str, handler, text: str = "") -> QtWidgets.QToolButton:
         badge = QtWidgets.QToolButton()

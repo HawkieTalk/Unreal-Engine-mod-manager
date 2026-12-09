@@ -61,12 +61,13 @@ from ..storage import (
     normalize_game_profiles,
     save_config,
 )
-from ..settings_schema import QUICK_TOOLS
+from ..settings_schema import QUICK_TOOLS, background_transparency
 from . import icons
 from .image_clipboard import clipboard_has_image, read_clipboard_image
 from .pages.library import build_mods, build_mods_toolbar, build_mods_actions
 from .pages.collections import build_presets, build_broken
 from .widgets.workspace import Workspace, WorkspacePage, PROFILE_PAGES
+from .widgets.window_background import WindowBackground
 from .context import AppContext
 from .controllers import ACTIONS, SELECTION, WidgetRegistry
 from .controllers.settings_controller import SAVED_MESSAGE as SETTINGS_SAVED
@@ -145,6 +146,7 @@ class ModManagerGui(QtWidgets.QMainWindow):
         super().__init__()
         self.setWindowTitle(f"{APP_NAME} v{APP_VERSION}")
         self.cfg = normalize_game_profiles(load_config())
+        self._window_background = WindowBackground(self)
         self._applying_theme = False
         self.runner = TaskRunner(self)
         self._closing_after_queue = False
@@ -192,6 +194,7 @@ class ModManagerGui(QtWidgets.QMainWindow):
         self.preset_sort_reverse = bool(self.cfg.get("preset_sort_reverse", False))
 
         self._build()
+        self._apply_background_transparency()
         self.activity = ActivityController(self)
         self.activity.changed.connect(self._operation_state_changed)
         self.image_prefetch = ImagePrefetchController(self)
@@ -206,6 +209,20 @@ class ModManagerGui(QtWidgets.QMainWindow):
             self.refresh_all()
         self.runner.queueChanged.connect(self._queue_changed)
         self.runner.activityChanged.connect(self._close_when_idle)
+
+    def _apply_background_transparency(self) -> None:
+        applied = self._window_background.apply(background_transparency(self.cfg))
+        self.settings.set_transparency_available(applied)
+
+    def paintEvent(self, event) -> None:
+        transparency = self._window_background.transparency
+        if transparency:
+            color = QtGui.QColor(self.theme.palette.bg)
+            color.setAlpha(colors.window_background_alpha(transparency))
+            with QtGui.QPainter(self) as painter:
+                painter.setCompositionMode(QtGui.QPainter.CompositionMode_Source)
+                painter.fillRect(event.rect(), color)
+        super().paintEvent(event)
 
     def _setup_com_drop_targets(self) -> None:
         from ..platform_utils import is_windows
@@ -1842,6 +1859,7 @@ class ModManagerGui(QtWidgets.QMainWindow):
 
     def apply_saved_settings(self, new_cfg: dict, theme_changed: bool) -> None:
         self.cfg = self.context.replace_config(new_cfg)
+        self._apply_background_transparency()
         self.motion.set_enabled(bool(new_cfg.get("gui_animations_enabled", True)))
         self.tile_delegate.cfg = new_cfg
         self.trash.view.cfg = self.cfg

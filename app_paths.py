@@ -8,7 +8,7 @@ from mod_manager.keyboard import default_bindings
 from pathlib import Path
 
 APP_NAME = "Mod Manager"
-APP_VERSION = "1.2.45"
+APP_VERSION = "1.2.47"
 INSTALL_MARKER = "mod-manager.machine"
 
 
@@ -71,6 +71,7 @@ DEFAULT_CONFIG = {
     "max_preset_name_len": 28,
     "max_label_name_len": 12,
     "gui_theme": "system",
+    "gui_background_transparency_percent": 0,
     "gui_language": "en",
     "gui_animations_enabled": True,
     "keyboard_shortcuts": default_bindings(),

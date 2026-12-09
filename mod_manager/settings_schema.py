@@ -19,6 +19,7 @@ COLOR = "color"
 FONT = "font"
 SHORTCUTS = "shortcuts"
 QUICK_TOOLS = "quick_tools"
+BACKGROUND_TRANSPARENCY = "gui_background_transparency_percent"
 
 INTERNAL_KEYS = frozenset({
     "active_game_profile_id",
@@ -45,6 +46,7 @@ class FieldSpec:
     depends_on: tuple | None = None
     browse: bool = False
     choice_labels: tuple[str, ...] = ()
+    suffix: str = ""
 
     @property
     def range_text(self) -> str:
@@ -176,6 +178,11 @@ LIST_FIELDS = (
     ),
 )
 
+BACKGROUND_TRANSPARENCY_FIELD = FieldSpec(
+    BACKGROUND_TRANSPARENCY, t("background_transparency"), t("background_transparency_help"),
+    INT, minimum=0, maximum=100, suffix="%",
+)
+
 APPEARANCE_FIELDS = (
     FieldSpec("gui_animations_enabled", t("interface_animations"), t("interface_animations_help"), FLAG),
     FieldSpec("gui_language", t("language_label"), t("language_help"), CHOICE, choices=available_languages()),
@@ -192,6 +199,7 @@ APPEARANCE_FIELDS = (
         kind=CHOICE,
         choices=("system", "light", "dark"),
     ),
+    BACKGROUND_TRANSPARENCY_FIELD,
     FieldSpec(
         key="gui_accent_color_mode",
         label=t('accent_colour'),
@@ -343,6 +351,14 @@ def parse_int(spec: FieldSpec, value) -> int:
     return number
 
 
+def background_transparency(cfg: dict) -> int:
+    default = DEFAULT_CONFIG[BACKGROUND_TRANSPARENCY]
+    try:
+        return parse_int(BACKGROUND_TRANSPARENCY_FIELD, cfg.get(BACKGROUND_TRANSPARENCY, default))
+    except ValueError:
+        return default
+
+
 def normalize_choice(spec: FieldSpec, value) -> str:
     text = str(value or "").strip().lower()
     return text if text in spec.choices else spec.choices[0]
@@ -354,6 +370,8 @@ def normalize_color(spec: FieldSpec, value) -> str:
 
 
 def read_value(spec: FieldSpec, cfg: dict):
+    if spec.key == BACKGROUND_TRANSPARENCY:
+        return str(background_transparency(cfg))
     value = cfg.get(spec.key, DEFAULT_CONFIG.get(spec.key, ""))
     if spec.kind == QUICK_TOOLS:
         return parse_quick_tools(value, strict=False)
