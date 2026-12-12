@@ -76,7 +76,8 @@ from .controllers.games_controller import GamesController
 from .controllers.labels_controller import LabelsController
 from .controllers.settings_controller import SettingsController
 from .controllers.archive_import_controller import ArchiveImportController
-from .controllers.preview_controller import PreviewController
+from .controllers.preview_controller import PreviewController, run_library_import_batch as _run_import_batch
+from .controllers.detail_carousel_controller import DetailCarouselController
 from .controllers.trash_controller import TrashController
 from .controllers.error_history_controller import ErrorHistoryController
 from .dialogs import prompts
@@ -118,7 +119,6 @@ from .view_modes import (
     order_mode,
     sort_key_for_column,
 )
-from ..workers import _run_import_batch
 
 OVERWRITE_TITLE = t('overwrite_files')
 OVERWRITE_QUESTION = t('message_replace_them')
@@ -164,9 +164,9 @@ class ModManagerGui(QtWidgets.QMainWindow):
         self.interaction = InteractionController(self)
         self.images = ImageCache(self.runner, lambda cfg, name: mod_image_path(cfg, name), self)
         self.images.ready.connect(self._image_ready)
+        self.detail_carousel = DetailCarouselController(self)
         self.library = LibraryController(self)
         self.library.changed.connect(self._library_state_changed)
-        self._detail_preview = None
         self._detail_selection_identity = ()
         self.errors = ErrorHistoryController(self)
         self.registry = WidgetRegistry()
@@ -196,6 +196,7 @@ class ModManagerGui(QtWidgets.QMainWindow):
         self.preset_sort_reverse = bool(self.cfg.get("preset_sort_reverse", False))
 
         self._build()
+        self.detail_carousel.attach(self.detail_scroll)
         self._apply_background_transparency()
         self.activity = ActivityController(self)
         self.activity.changed.connect(self._operation_state_changed)
@@ -263,6 +264,7 @@ class ModManagerGui(QtWidgets.QMainWindow):
         self.keyboard.shutdown()
         self.activity.shutdown()
         self.image_prefetch.shutdown()
+        self.detail_carousel.shutdown()
         self.library.shutdown()
         self.images.shutdown()
         self.motion.shutdown()
@@ -1137,7 +1139,7 @@ class ModManagerGui(QtWidgets.QMainWindow):
             button.setEnabled(enabled and available is not False)
 
     def _clear_detail(self) -> None:
-        self._detail_preview = None
+        self.detail_carousel.detach()
         self._clear_layout(self.detail_layout)
 
     def _clear_layout(self, layout) -> None:
@@ -1310,6 +1312,7 @@ class ModManagerGui(QtWidgets.QMainWindow):
 
     def _refresh_multi_detail(self, mods: list) -> None:
         self._clear_detail()
+        self.detail_carousel.reset_cursor()
         installed = sum(1 for mod in mods if mod.installed)
         active = sum(1 for mod in mods if mod.has_installation)
         not_installed = len(mods) - active
@@ -1339,14 +1342,8 @@ class ModManagerGui(QtWidgets.QMainWindow):
         self._detail_label_row()
 
     def _detail_image(self, mod_name: str) -> None:
-        size = QtCore.QSize(tokens.DETAIL_DECODE_SIZE, tokens.DETAIL_DECODE_SIZE)
-        pixmap = self.images.request(self.cfg, mod_name, size, priority=True)
-        if pixmap is not None and pixmap.isNull():
-            return
-        image = DetailImageLabel(pixmap) if pixmap is not None else QtWidgets.QLabel(t("loading_preview"), self.detail_frame)
-        self._detail_preview = (mod_name, image, size)
-        self.detail_layout.addWidget(image)
-        self.detail_scroll.rescale_images()
+        snapshot = self.library.snapshot
+        self.detail_carousel.open(mod_name, snapshot.artwork.get(mod_name, ()) if snapshot else ())
 
     def _image_ready(self, mod_name: str) -> None:
         for row, mod in enumerate(self.current_mods_shown):
@@ -1354,31 +1351,7 @@ class ModManagerGui(QtWidgets.QMainWindow):
                 index = self.mods_model.index(row, 0)
                 self.tiles_view.viewport().update(self.tiles_view.visualRect(index))
                 break
-        if self._detail_preview is None or self._detail_preview[0] != mod_name:
-            return
-        name, image, size = self._detail_preview
-        pixmap = self.images.request(self.cfg, name, size, priority=True)
-        if pixmap is not None:
-            if pixmap.isNull():
-                image.hide()
-                return
-            if isinstance(image, DetailImageLabel):
-                if image._source_pixmap.cacheKey() == pixmap.cacheKey():
-                    return
-                image.set_source_pixmap(pixmap)
-            else:
-                replacement = DetailImageLabel(pixmap, self.detail_frame)
-                self.detail_layout.replaceWidget(image, replacement)
-                image.hide()
-                image.deleteLater()
-                image = replacement
-                image.show()
-                self._detail_preview = (name, image, size)
-            self.detail_scroll.rescale_images()
-            if hasattr(self, "activity") and self.activity.detail_cover.frame is not None:
-                self.activity.detail_cover.refresh_content()
-            else:
-                self.motion.fade_in(image)
+        self.detail_carousel.image_ready(mod_name)
 
     def _detail_image_target_size(self, image: DetailImageLabel | None = None) -> QtCore.QSize:
         return self.detail_scroll.image_target_size(image)
@@ -1391,6 +1364,7 @@ class ModManagerGui(QtWidgets.QMainWindow):
     def _refresh_mod_detail(self, mod: ModItem | None) -> None:
         self._clear_detail()
         if mod is None:
+            self.detail_carousel.reset_cursor()
             self.detail_scroll.add_heading(t('no_mod_selected'), self.details_button.click)
             self.detail_scroll.add_text_row(t('details'), t('select_a_mod_to_see_its_information_and_available_actions'))
             return
@@ -1424,6 +1398,8 @@ class ModManagerGui(QtWidgets.QMainWindow):
 
     def _invalidate_mod_image(self, mod_name: str) -> None:
         self.tile_delegate.clear_cache(mod_name)
+        if self.detail_carousel.mod_name == mod_name:
+            self.detail_carousel.reset_cursor()
         for row, mod in enumerate(self.current_mods_shown):
             if mod.name == mod_name:
                 index = self.mods_model.index(row, 0)
@@ -1435,7 +1411,8 @@ class ModManagerGui(QtWidgets.QMainWindow):
         if reload_artwork:
             from .label_artwork import invalidate_label_icons
             invalidate_label_icons()
-            self.images.reset()
+            self.tile_delegate.clear_cache()
+            self.detail_carousel.reset_cursor()
         self.refresh_mods()
 
     def refresh_mods(self, selected_names: List[str] | None = None) -> None:
@@ -1446,6 +1423,8 @@ class ModManagerGui(QtWidgets.QMainWindow):
             self.library.refresh(selected_names)
 
     def _clear_library_models(self) -> None:
+        self.tile_delegate.set_artwork({})
+        self.detail_carousel.reset_cursor()
         self.current_mod_items = []
         self.current_mod_names = []
         self.current_mods_shown = []
@@ -1465,6 +1444,7 @@ class ModManagerGui(QtWidgets.QMainWindow):
         self._show_mod_view()
 
     def _apply_library_snapshot(self, selected_names=None) -> None:
+        self.tile_delegate.set_artwork(self.library.snapshot.artwork)
         self._render_mods(selected_names)
         self.refresh_presets()
         self.refresh_broken()
@@ -1887,6 +1867,7 @@ class ModManagerGui(QtWidgets.QMainWindow):
         self._apply_state_column_width()
         self.mod_view_mode.set(normalize_view_mode(self.cfg.get("mod_view_mode")))
         self._show_mod_view()
+        self.detail_carousel.interval_changed()
         if theme_changed:
             self._refresh_theme()
         self._set_status(SETTINGS_SAVED)
@@ -1986,7 +1967,10 @@ class ModManagerGui(QtWidgets.QMainWindow):
         self._import_regular_paths(paths, image_target_name)
 
     def _import_regular_paths(self, paths: List[Path], image_target_name: str = "") -> None:
+        release = getattr(paths, "close", None)
         if not ensure_paths(self.cfg):
+            if release:
+                release()
             return
         existing = {m.name for m in self.current_mod_items}
         if directory_mode(self.cfg) and any(path.is_file() and not is_image_file(path) for path in paths):
@@ -2002,17 +1986,25 @@ class ModManagerGui(QtWidgets.QMainWindow):
                     imported_names[member.name] = source.name
             else:
                 imported_names[source.name] = name or source.name
-        for path in paths:
-            if is_image_file(path):
-                if path.stem in dropped_mods:
-                    mod_name = imported_names.get(path.stem, "")
-                else:
-                    mod_name = image_target_name or self._choose_mod_for_image(path.stem)
-                if mod_name:
-                    tasks.append(("image", path, mod_name, False))
-                    image_mods.append(mod_name)
+        image_paths = [path for path in paths if is_image_file(path)]
+        images_only = bool(image_paths) and len(image_paths) == len(paths)
+        if images_only and not image_target_name:
+            image_target_name = self._choose_mod_for_image(image_paths[0].stem)
+        for path in image_paths:
+            if path.stem in dropped_mods:
+                mod_name = imported_names.get(path.stem, "")
+                kind = "new_mod_image"
+            else:
+                mod_name = image_target_name
+                if not mod_name and not images_only:
+                    mod_name = self._choose_mod_for_image(path.stem)
+                if not self._mods_available([mod_name]):
+                    continue
+                kind = "image"
+            if mod_name:
+                tasks.append((kind, path, mod_name, False))
+                image_mods.append(mod_name)
         if not tasks:
-            release = getattr(paths, "close", None)
             if release:
                 release()
             return
@@ -2035,7 +2027,6 @@ class ModManagerGui(QtWidgets.QMainWindow):
             try:
                 return _run_import_batch(cfg, tasks)
             finally:
-                release = getattr(paths, "close", None)
                 if release:
                     release()
 
@@ -2062,6 +2053,10 @@ class ModManagerGui(QtWidgets.QMainWindow):
     def _set_mod_image(self) -> None:
         if not self.busy and self.library.ready:
             self.previews.choose()
+
+    def _add_mod_images(self) -> None:
+        if not self.busy and self.library.ready:
+            self.previews.choose_add()
 
     def _delete_selected_mods(self) -> None:
         self.trash.remove_mods()

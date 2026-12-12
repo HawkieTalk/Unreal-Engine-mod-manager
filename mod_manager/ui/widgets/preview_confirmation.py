@@ -12,17 +12,17 @@ from .style_utils import apply_margins
 
 
 class PreviewConfirmationContent(QtWidgets.QWidget):
-    def __init__(self, source: Path, count: int, clipboard: bool, parent=None):
+    def __init__(self, source: Path, count: int, clipboard: bool, parent=None, *, added: int = 0):
         super().__init__(parent)
         layout = apply_margins(QtWidgets.QVBoxLayout(self), spacing=tokens.SPACE_2XL)
-        if clipboard:
-            text = t('use_the_image_from_the_clipboard_as_the_preview')
+        if added:
+            text = t("confirm_add_mod_images", images=added, mods=count)
         else:
-            text = t('apply_this_preview_image')
-        if count > 1:
-            text += t('the_same_image_will_be_applied_to_all_value0_selected_mods_replacing_the', value0=f'{count}')
-        else:
-            text += t('the_selected_mod_s_existing_preview_will_be_replaced')
+            text = t('use_the_image_from_the_clipboard_as_the_preview' if clipboard else 'apply_this_preview_image')
+            if count > 1:
+                text += t('the_same_image_will_be_applied_to_all_value0_selected_mods_replacing_the', value0=f'{count}')
+            else:
+                text += t('the_selected_mod_s_existing_preview_will_be_replaced')
         self.message = QtWidgets.QLabel(text, self)
         self.message.setWordWrap(True)
         layout.addWidget(self.message)

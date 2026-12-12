@@ -177,13 +177,13 @@ python build-gui-exe.py --pyz
 <details>
 <summary>Mod preview images</summary>
 
-Select a mod and press **Ctrl+V** to set a copied image file, browser image, or screenshot as its preview.
+Select a mod and press **Ctrl+V** to add copied image files, a browser image, or a screenshot to its gallery.
 Windows bitmap images copied directly by other applications are supported without additional image libraries.
 With the default paste shortcut, this also works while the library search or another library text field has focus. Text-only clipboard contents paste normally.
-With multiple mods selected, a confirmation shows the image and the number of previews that will be replaced.
-Paste one image at a time. Without a selection, pasting an image lets you choose a mod.
+Use **Add images** to choose several files at once, or drop images directly on a mod. Without a selection, pasting images lets you choose a mod.
+Adding images to several selected mods requires one confirmation.
 
-**Set preview image** first offers a usable image from the clipboard, with a thumbnail.
+**Set preview image** replaces the cover and keeps the other gallery images. It first offers a usable image from the clipboard, with a thumbnail.
 Choose **Use image** to apply it, **Choose file...** to select another image, or **Cancel** to stop.
 If no single usable image is available, the file chooser opens directly.
 Applying to multiple mods always requires confirmation; accepting the clipboard offer also confirms that batch.
@@ -194,6 +194,9 @@ The path is relative to each mod folder; absolute paths and `..` are not allowed
 A manually assigned preview takes priority. Missing or unreadable internal images use the usual placeholder and never prevent mod operations.
 Leave the path empty to disable internal icons. After replacing an internal image outside the app, use Refresh to reload artwork.
 In the details panel, previews automatically fit the space below the mod information, including enlarging small images, while preserving their proportions and showing the whole image.
+Hover over an image in **Details** or on a Library tile to see the navigation arrows when the mod has several images. From the keyboard, focus the Details preview and press **Left** or **Right**, or focus a tile and press **Ctrl+Left** or **Ctrl+Right**.
+**Details** changes images every 5 seconds by default. Set **Image rotation interval** in **Settings → Mods view** to any whole number of seconds from 1 second to 1 minute. Use the arrows on Library tiles to browse manually.
+The archive manager accepts one preview per mod during import. Add more in the Library after importing.
 
 </details>
 

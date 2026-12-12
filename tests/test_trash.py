@@ -10,7 +10,7 @@ from mod_manager import storage
 from mod_manager.artwork import ARTWORK_SUFFIX, read_artwork
 from mod_manager.import_registry import directory_mods, register_directory_mod
 from mod_manager.labels import LabelDefinition, LabelState
-from mod_manager.mods import discover_mods, import_mod_image, mod_image_path
+from mod_manager.mods import append_mod_image, discover_mods, import_mod_image, mod_image_path, mod_image_paths
 from mod_manager.renames import rename_mod
 from mod_manager.storage_policy import storage_policy
 from mod_manager.trash import (
@@ -81,6 +81,27 @@ class TrashTests(CliEnvironment, unittest.TestCase):
         restored = mod_image_path(self.cfg, "restored.pak")
         self.assertEqual(restored.name, "restored.pak" + ARTWORK_SUFFIX)
         self.assertEqual(read_artwork(restored), b"private preview")
+
+    def test_gallery_survives_rename_trash_and_restore_in_order(self):
+        self.add_mods("sample.pak")
+        images = [b"first image", b"second image", b"third image"]
+        for data in images:
+            ok, message = append_mod_image(self.cfg, "sample.pak", data)
+            self.assertTrue(ok, message)
+        old_paths = mod_image_paths(self.cfg, "sample.pak")
+        renamed = rename_mod(self.cfg, self.mods()[0], "renamed.pak").new_name
+        self.assertEqual(renamed, "renamed.pak")
+        self.assertTrue(all(not path.exists() for path in old_paths))
+        new_paths = mod_image_paths(self.cfg, renamed)
+        self.assertEqual([read_artwork(path) for path in new_paths], images)
+
+        trash_mod(self.cfg, self.mods()[0], self.now)
+        self.assertTrue(all(not path.exists() for path in new_paths))
+        entry, = list_entries(self.cfg)
+        self.assertEqual(read_artwork(preview_path(entry, self.cfg)), images[0])
+        restore_entry(self.cfg, entry, "restored.pak")
+        restored = mod_image_paths(self.cfg, "restored.pak")
+        self.assertEqual([read_artwork(path) for path in restored], images)
 
     def test_group_move_failure_rolls_back_every_member(self):
         self.cfg["mod_group_extensions"] = ".pak,.utoc"

@@ -20,6 +20,8 @@ FONT = "font"
 SHORTCUTS = "shortcuts"
 QUICK_TOOLS = "quick_tools"
 BACKGROUND_TRANSPARENCY = "gui_background_transparency_percent"
+MOD_IMAGE_INTERVAL = "mod_image_interval_seconds"
+SECONDS_PER_MINUTE = 60
 MOD_MODE_LABELS = (t("mod_mode_standard"), t("mod_mode_directories"))
 
 INTERNAL_KEYS = frozenset({
@@ -48,10 +50,15 @@ class FieldSpec:
     browse: bool = False
     choice_labels: tuple[str, ...] = ()
     suffix: str = ""
+    duration: bool = False
 
     @property
     def range_text(self) -> str:
         return f"between {self.minimum} and {self.maximum}"
+
+    @property
+    def uses_spin_box(self) -> bool:
+        return self.kind == INT and (bool(self.suffix) or self.duration)
 
 
 GAME_NAME_FIELD = FieldSpec(
@@ -279,6 +286,11 @@ APPEARANCE_FIELDS = (
     ),
 )
 
+MOD_IMAGE_INTERVAL_FIELD = FieldSpec(
+    MOD_IMAGE_INTERVAL, t("mod_image_interval"), t("mod_image_interval_help"),
+    INT, minimum=1, maximum=SECONDS_PER_MINUTE, duration=True,
+)
+
 MODS_VIEW_FIELDS = (
     FieldSpec(
         key="trash_view_mode",
@@ -294,6 +306,7 @@ MODS_VIEW_FIELDS = (
         kind=CHOICE,
         choices=("list", "tiles"),
     ),
+    MOD_IMAGE_INTERVAL_FIELD,
     FieldSpec(
         key="tile_size",
         label=t('tile_size'),
@@ -390,12 +403,20 @@ def parse_int(spec: FieldSpec, value) -> int:
     return number
 
 
-def background_transparency(cfg: dict) -> int:
-    default = DEFAULT_CONFIG[BACKGROUND_TRANSPARENCY]
+def _read_int_or_default(spec: FieldSpec, cfg: dict) -> int:
+    default = DEFAULT_CONFIG[spec.key]
     try:
-        return parse_int(BACKGROUND_TRANSPARENCY_FIELD, cfg.get(BACKGROUND_TRANSPARENCY, default))
+        return parse_int(spec, cfg.get(spec.key, default))
     except ValueError:
         return default
+
+
+def background_transparency(cfg: dict) -> int:
+    return _read_int_or_default(BACKGROUND_TRANSPARENCY_FIELD, cfg)
+
+
+def mod_image_interval_seconds(cfg: dict) -> int:
+    return _read_int_or_default(MOD_IMAGE_INTERVAL_FIELD, cfg)
 
 
 def normalize_choice(spec: FieldSpec, value) -> str:
@@ -411,6 +432,8 @@ def normalize_color(spec: FieldSpec, value) -> str:
 def read_value(spec: FieldSpec, cfg: dict):
     if spec.key == BACKGROUND_TRANSPARENCY:
         return str(background_transparency(cfg))
+    if spec.key == MOD_IMAGE_INTERVAL:
+        return str(mod_image_interval_seconds(cfg))
     value = cfg.get(spec.key, DEFAULT_CONFIG.get(spec.key, ""))
     if spec.kind == QUICK_TOOLS:
         return parse_quick_tools(value, strict=False)

@@ -8,13 +8,16 @@ from unittest.mock import patch
 from mod_manager.artwork import ARTWORK_SUFFIX, read_artwork
 from mod_manager.models import ModItem
 from mod_manager.mods import (
+    append_mod_image,
     discover_mods,
     import_mod_image,
     is_mod_file,
     mod_image_path,
+    mod_image_paths,
     mods_view,
     parse_extensions,
     parse_group_extensions,
+    replace_mod_cover,
 )
 
 
@@ -169,6 +172,64 @@ class DiscoverModsTests(unittest.TestCase):
         self.assertEqual(read_artwork(private), b"new preview")
         self.assertEqual(legacy.read_bytes(), b"legacy preview")
         self.assertEqual(set(legacy.parent.iterdir()), {legacy, private})
+
+    def test_gallery_appends_after_legacy_cover_and_replaces_only_the_cover(self):
+        cfg = self._cfg()
+        name = "weapon.pak"
+        legacy = self.src / "images" / f"{name}.png"
+        legacy.parent.mkdir()
+        legacy.write_bytes(b"legacy artwork")
+        for data in (b"second image", b"third image"):
+            ok, message = append_mod_image(cfg, name, data)
+            self.assertTrue(ok, message)
+
+        cover, *gallery = mod_image_paths(cfg, name)
+        self.assertEqual(cover, legacy)
+        self.assertEqual([read_artwork(path) for path in gallery], [b"second image", b"third image"])
+        self.assertEqual(mod_image_paths(cfg, f"{name}.preview"), ())
+
+        ok, message = replace_mod_cover(cfg, name, b"new cover")
+        self.assertTrue(ok, message)
+        cover, *unchanged_gallery = mod_image_paths(cfg, name)
+        self.assertEqual(read_artwork(cover), b"new cover")
+        self.assertEqual(legacy.read_bytes(), b"legacy artwork")
+        self.assertEqual(unchanged_gallery, gallery)
+
+    def test_gallery_cover_replacement_keeps_order_and_append_failure_keeps_contents(self):
+        cfg = self._cfg()
+        name = "FolderMod"
+        folder = self.src / name
+        folder.mkdir()
+        internal = folder / "icon.png"
+        internal.write_bytes(b"internal icon")
+        cfg["mod_icon_path"] = internal.name
+        self.assertEqual(mod_image_paths(cfg, name), (internal,))
+        for data in (b"first image", b"second image"):
+            ok, message = append_mod_image(cfg, name, data)
+            self.assertTrue(ok, message)
+        original = mod_image_paths(cfg, name)
+        self.assertEqual(len(original), 2)
+        self.assertEqual(mod_image_path(cfg, name), original[0])
+
+        ok, message = replace_mod_cover(cfg, name, b"new first image")
+        self.assertTrue(ok, message)
+        with patch("mod_manager.mod_artwork.write_temporary_artwork", side_effect=PermissionError("locked")):
+            ok, message = append_mod_image(cfg, name, b"failed image")
+        self.assertFalse(ok)
+        self.assertIn("locked", message)
+        self.assertEqual(mod_image_paths(cfg, name), original)
+        self.assertEqual([read_artwork(path) for path in original], [b"new first image", b"second image"])
+        self.assertEqual(internal.read_bytes(), b"internal icon")
+
+    def test_gallery_rejects_a_name_outside_the_mod_source(self):
+        cfg = self._cfg()
+        ok, _message = append_mod_image(cfg, "../another-mod", b"preview")
+        self.assertFalse(ok)
+        self.assertFalse((self.src / "images").exists())
+
+    def test_gallery_rejects_writes_without_a_configured_mod_source(self):
+        ok, _message = append_mod_image({}, "weapon.pak", b"preview")
+        self.assertFalse(ok)
 
     def test_is_mod_file_respects_folder_inclusion(self):
         folder = self.src / "FolderMod"

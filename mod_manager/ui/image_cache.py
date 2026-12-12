@@ -3,6 +3,7 @@ from __future__ import annotations
 from collections import OrderedDict
 from copy import deepcopy
 from dataclasses import dataclass
+from pathlib import Path
 
 from PySide6 import QtCore, QtGui
 
@@ -20,10 +21,11 @@ class ImageKey:
     width: int
     height: int
     cover: bool
+    path: Path | None = None
 
 
 def decode_image(cfg, key: ImageKey, path_for) -> QtGui.QImage:
-    path = path_for(cfg, key.name)
+    path = key.path if key.path is not None else path_for(cfg, key.name)
     if path is None:
         return QtGui.QImage()
     target = QtCore.QSize(key.width, key.height)
@@ -64,14 +66,15 @@ class ImageCache(QtCore.QObject):
     def byte_count(self) -> int:
         return self._bytes
 
-    def _key(self, cfg, name, size, cover):
+    def _key(self, cfg, name, size, cover, path=None):
         return ImageKey(self._generation, self._revisions.get(name, 0),
                         str(cfg.get("active_game_profile_id") or ""), str(cfg.get("mods_source_dir") or ""),
-                        name, max(1, size.width()), max(1, size.height()), cover)
+                        name, max(1, size.width()), max(1, size.height()), cover, path)
 
     def set_tile_window(self, cfg, requests):
         snapshot = deepcopy(cfg)
-        self._tiles = OrderedDict((self._key(cfg, name, size, True), snapshot) for name, size in requests)
+        self._tiles = OrderedDict((self._key(cfg, name, size, True, *path), snapshot)
+                                  for name, size, *path in requests)
         self._tile_done.intersection_update(self._tiles)
         for key in list(self._pending):
             if key.cover and key not in self._priority:
@@ -85,8 +88,8 @@ class ImageCache(QtCore.QObject):
             if key not in self._cache and key not in self._active and key not in self._tile_done:
                 self._pending.setdefault(key, cfg)
 
-    def request(self, cfg, name: str, size: QtCore.QSize, *, cover=False, priority=False):
-        key = self._key(cfg, name, size, cover)
+    def request(self, cfg, name: str, size: QtCore.QSize, *, cover=False, priority=False, path: Path | None = None):
+        key = self._key(cfg, name, size, cover, path)
         if key in self._cache:
             pixmap, _cost = self._cache[key]
             self._cache.move_to_end(key)
@@ -152,7 +155,7 @@ class ImageCache(QtCore.QObject):
 
     def _key_for_revision(self, key):
         return ImageKey(key.generation, self._revisions.get(key.name, 0), key.profile, key.source,
-                        key.name, key.width, key.height, key.cover)
+                        key.name, key.width, key.height, key.cover, key.path)
 
     def reset(self) -> None:
         self._generation += 1

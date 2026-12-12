@@ -130,6 +130,7 @@ class ModContextMenu(QtCore.QObject):
         assignment = self._action(menu, names, "add_label", t('assign_label'), "label_add", self._assign_label)
         assignment.setEnabled(bool(window._manual_label_names()))
         self._action(menu, names, "set_image", t('set_preview_image'), "image", window._set_mod_image)
+        self._action(menu, names, "add_images", t("add_mod_images"), "add", window._add_mod_images)
         if len(mods) == 1:
             self._action(menu, names, "rename_mod", t("rename_mod"), "edit", window._rename_selected_mod)
         if settings_index is not None:

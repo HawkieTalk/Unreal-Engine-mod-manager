@@ -2,15 +2,15 @@ from __future__ import annotations
 
 import shutil
 import tempfile
-from os import replace
 from pathlib import Path
 from unittest.mock import Mock, patch
 
 from PySide6 import QtCore, QtGui, QtTest
 
-from mod_manager.artwork import ARTWORK_SUFFIX
+from mod_manager.artwork import ARTWORK_SUFFIX, write_temporary_artwork
 from mod_manager.dragdrop import TransferredPaths
-from mod_manager.mods import mod_image_path
+from mod_manager.mods import mod_image_path, mod_image_paths
+from mod_manager.ui.controllers.preview_controller import run_library_import_batch
 from mod_manager.ui.image_clipboard import read_clipboard_image
 from mod_manager.ui.image_io import read_preview_image
 from tests.window_fixture import WindowTestCase
@@ -272,15 +272,66 @@ class PreviewAssignmentTests(WindowTestCase):
         self.assertFalse(self.image.exists())
         self.assert_no_previews()
 
-    def test_multiple_image_files_are_rejected_without_changes(self):
+    def test_multiple_pasted_images_append_to_each_selected_mod_after_one_confirmation(self):
         self.select_mod_rows(0, 1)
-        second = self.make_image("other.jpg", "blue")
+        self.make_image("mods/images/combat.pak.png", "yellow")
+        second = self.make_image("other.png", "blue")
+        original = self.image.read_bytes()
         self.clipboard_paths = [self.image, second]
-        with patch("mod_manager.ui.dialogs.prompts.show_warning") as warning:
-            self.window._handle_paste()
+        self.window._handle_paste()
+        self.confirm.assert_called_once_with(self.window, self.image, 2, added=2)
+        self.assert_gallery_colors("combat.pak", "yellow", "red", "blue")
+        self.assert_gallery_colors("ui.pak", "red", "blue")
+        self.assertEqual(self.image.read_bytes(), original)
+
+    def assert_gallery_colors(self, name, *colors):
+        self.assertEqual(
+            [read_preview_image(path).pixelColor(20, 10) for path in mod_image_paths(self.window.cfg, name)],
+            [QtGui.QColor(color) for color in colors],
+        )
+
+    def test_add_images_picker_preserves_order_and_saves_readable_files(self):
+        self.select_mod_rows(0)
+        second = self.make_image("other.png", "blue")
+        broken = self.root / "broken.png"
+        broken.write_bytes(b"not an image")
+        with patch("mod_manager.ui.dialogs.prompts.choose_files", return_value=[str(second), str(broken), str(self.image)]), patch(
+            "mod_manager.ui.dialogs.prompts.show_warning"
+        ) as warning:
+            self.window.mods_actions.button("add_images").click()
+        self.assert_gallery_colors("combat.pak", "blue", "red")
         warning.assert_called_once()
-        self.assert_no_previews()
-        self.confirm.assert_not_called()
+        self.assertIn("broken.png", warning.call_args.args[2])
+
+    def test_drop_multiple_images_appends_to_target_mod(self):
+        self.make_image("mods/images/combat.pak.png", "yellow")
+        second = self.make_image("other.png", "blue")
+        self.window._handle_mods_drop([self.image, second], target_mod_name="combat.pak")
+        self.assert_gallery_colors("combat.pak", "yellow", "red", "blue")
+        self.picker.assert_not_called()
+        self.assertTrue(second.exists())
+
+    def test_image_for_a_failed_import_does_not_modify_an_existing_mod(self):
+        self.make_image("mods/images/combat.pak.png", "blue")
+        tasks = [
+            ("mod", self.root / "combat.pak", "", True),
+            ("new_mod_image", self.image, "combat.pak", False),
+        ]
+        with patch("mod_manager.mods.import_mod_file", return_value=(False, "Mod file is locked")):
+            imported, skipped = run_library_import_batch(self.window.cfg, tasks)
+        self.assertEqual(imported, [])
+        self.assertEqual(skipped[0], "Mod file is locked")
+        self.assertIn("combat.pak", skipped[1])
+        self.assert_gallery_colors("combat.pak", "blue")
+
+    def test_setting_cover_replaces_first_gallery_image_and_keeps_the_rest(self):
+        self.select_mod_rows(0)
+        second = self.make_image("other.png", "blue")
+        self.clipboard_paths = [self.image, second]
+        self.window._handle_paste()
+        self.clipboard_paths = [self.make_image("cover.png", "yellow")]
+        self.window._set_mod_image()
+        self.assert_gallery_colors("combat.pak", "yellow", "blue")
 
     def test_invalid_image_preserves_existing_preview(self):
         self.select_mod_rows(0)
@@ -411,18 +462,18 @@ class PreviewAssignmentTests(WindowTestCase):
         self.select_mod_rows(0, 1)
         self.clipboard_paths = [self.image]
         self.make_image("mods/images/combat.pak.png", "blue")
-        def replace_with_locked_target(source, destination):
-            if Path(destination).name == f"combat.pak{ARTWORK_SUFFIX}":
+        def write_with_locked_target(data, *, prefix, directory):
+            if directory.name == "combat.pak":
                 raise PermissionError("preview is locked")
-            return replace(source, destination)
+            return write_temporary_artwork(data, prefix=prefix, directory=directory)
 
-        with patch("mod_manager.artwork.os.replace", replace_with_locked_target), patch(
+        with patch("mod_manager.mod_artwork.write_temporary_artwork", write_with_locked_target), patch(
             "mod_manager.ui.dialogs.prompts.show_warning"
         ) as warning:
             self.window._handle_paste()
         self.assert_preview("ui.pak")
         self.assert_preview("combat.pak", "blue")
-        self.assertFalse(list((self.source / "images").glob(".mod-artwork-*")))
+        self.assertFalse(list((self.source / "images").rglob(".mod-artwork-*")))
         self.assertIn("combat.pak", warning.call_args.args[2])
         self.assertIn("updated: 1. Failed: 1", self.window.context.status_text)
 
@@ -442,7 +493,7 @@ class PreviewAssignmentTests(WindowTestCase):
     def test_worker_failure_still_releases_temporary_image(self):
         self.select_mod_rows(0)
         self.clipboard_image = self.image
-        with patch("mod_manager.ui.controllers.preview_controller.import_mod_images", side_effect=RuntimeError("failed")):
+        with patch("mod_manager.ui.controllers.preview_controller.append_mod_image", side_effect=RuntimeError("failed")):
             with self.assertRaisesRegex(RuntimeError, "failed"):
                 self.window._handle_paste()
         self.assertFalse(self.image.exists())
@@ -454,6 +505,6 @@ class PreviewAssignmentTests(WindowTestCase):
         old = delegate._pixmap_for(self.mods[0], QtCore.QSize(48, 24))
         self.assertEqual(old.toImage().pixelColor(20, 10), QtGui.QColor("blue"))
         self.clipboard_paths = [self.image]
-        self.window._handle_paste()
+        self.window._set_mod_image()
         new = delegate._pixmap_for(self.mods[0], QtCore.QSize(48, 24))
         self.assertEqual(new.toImage().pixelColor(20, 10), QtGui.QColor("red"))

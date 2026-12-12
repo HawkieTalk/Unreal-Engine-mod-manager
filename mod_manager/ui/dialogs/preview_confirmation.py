@@ -12,13 +12,13 @@ from ..widgets.style_utils import apply_margins
 
 
 class PreviewConfirmationDialog(QtWidgets.QDialog):
-    def __init__(self, parent, source: Path, count: int, clipboard: bool = False):
+    def __init__(self, parent, source: Path, count: int, clipboard: bool = False, *, added: int = 0):
         super().__init__(parent)
-        self.setWindowTitle(t('text_1e63fa10de76'))
+        self.setWindowTitle(t("add_mod_images_title") if added else t('text_1e63fa10de76'))
         self.setModal(True)
         self.choice = "cancel"
         layout = apply_margins(QtWidgets.QVBoxLayout(self), margins=tokens.DETAIL_MARGIN, spacing=tokens.SPACE_2XL)
-        self.content = PreviewConfirmationContent(source, count, clipboard, self)
+        self.content = PreviewConfirmationContent(source, count, clipboard, self, added=added)
         layout.addWidget(self.content)
         self.buttons = QtWidgets.QDialogButtonBox(self)
         self.apply_button = self.buttons.addButton(

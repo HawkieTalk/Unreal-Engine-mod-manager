@@ -11,14 +11,17 @@ from dataclasses import replace
 from pathlib import Path
 from typing import Dict, List, Tuple
 
-from .artwork import ARTWORK_SUFFIX, read_artwork, write_artwork
 from .custom_mod_settings import (
     CUSTOM_INSTALL_KEY, CustomImport, copy_receipts, custom_imports, custom_record, is_link_to, load_install_records,
     mod_settings_identity, owned_install_files, path_identity, record_settings,
     update_copy_receipts, validate_custom_destination, validate_mod_settings, validate_saved_mod_settings,
 )
 from .models import ModFile, ModItem, OperationFailure, OperationItem, OperationResult
-from .mod_modes import RESERVED_MOD_DIRECTORIES, directory_mode, internal_mod_icon
+from .mod_artwork import (
+    IMAGE_EXTENSIONS, MOD_PREVIEW_EXTENSIONS, append_mod_image, import_mod_image, mod_image_path, mod_image_paths,
+    replace_mod_cover,
+)
+from .mod_modes import RESERVED_MOD_DIRECTORIES, directory_mode
 from .labels import ResolvedLabels, label_names, state_from_records
 from .links import (
     TARGET_EXISTS, UNSUPPORTED_LINK_MESSAGE, UNSUPPORTED_LINKS,
@@ -39,9 +42,6 @@ from .storage import (
 from .collection_utils import filter_items_by_query, page_slice, paginate, sort_items
 from .progress import mod_activity, report
 from .storage_policy import profile_config
-
-IMAGE_EXTENSIONS = (".png", ".gif", ".jpg", ".jpeg", ".bmp", ".webp", ".ppm", ".pgm")
-MOD_PREVIEW_EXTENSIONS = (ARTWORK_SUFFIX, *IMAGE_EXTENSIONS)
 
 def _name_without_prefix(name: str, link_prefix: str) -> str:
     if not link_prefix:
@@ -316,27 +316,6 @@ def import_mod_file(cfg: Dict, src: Path, replace: bool = False, target_name: st
     else:
         files = ((src, Path(dst.name)),)
     return publish_plan(cfg, PlannedMod(dst.name, files, src.is_dir(), replace_existing=replace, directories=tuple(directories)))
-
-def mod_image_path(cfg: Dict, mod_name: str) -> Path | None:
-    images_dir = Path(cfg.get("mods_source_dir") or "").expanduser() / "images"
-    for ext in MOD_PREVIEW_EXTENSIONS:
-        candidate = images_dir / f"{mod_name}{ext}"
-        if candidate.is_file():
-            return candidate
-    return internal_mod_icon(cfg, images_dir.parent / mod_name)
-
-def import_mod_image(cfg: Dict, mod_name: str, src: Path | bytes) -> Tuple[bool, str]:
-    images_dir = Path(cfg.get("mods_source_dir") or "").expanduser() / "images"
-    dst = images_dir / f"{mod_name}{ARTWORK_SUFFIX}"
-    try:
-        if isinstance(src, Path):
-            data = read_artwork(src) or src.read_bytes()
-        else:
-            data = src
-        write_artwork(dst, data)
-    except (OSError, ValueError) as exc:
-        return False, str(exc)
-    return True, dst.name
 
 def import_mod_images(cfg: Dict, names: list[str], src: Path | bytes) -> tuple[list[str], list[str]]:
     applied, errors = [], []

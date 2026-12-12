@@ -66,6 +66,16 @@ class SchemaShapeTest(unittest.TestCase):
     def test_ui_scale_percent_has_a_default(self):
         self.assertEqual(DEFAULT_CONFIG["ui_scale_percent"], 100)
 
+    def test_image_interval_has_a_safe_default_for_older_or_invalid_gui_config(self):
+        self.assertEqual(schema.mod_image_interval_seconds({}), 5)
+        key = schema.MOD_IMAGE_INTERVAL
+        for value in (0, 61, "", "wrong", None):
+            with self.subTest(value=value):
+                self.assertEqual(schema.mod_image_interval_seconds({key: value}), 5)
+        for value in (1, 5, 60):
+            with self.subTest(value=value):
+                self.assertEqual(schema.mod_image_interval_seconds({key: value}), value)
+
     def test_a_new_profile_links_instead_of_copying_and_groups_nothing(self):
         self.assertEqual(DEFAULT_CONFIG["install_mode"], "link")
         self.assertEqual(DEFAULT_CONFIG["mod_group_extensions"], "")

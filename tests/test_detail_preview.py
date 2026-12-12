@@ -2,15 +2,18 @@ from __future__ import annotations
 
 import tempfile
 import unittest
+from dataclasses import replace
 from pathlib import Path
 from unittest.mock import patch
 
-from PySide6 import QtCore, QtGui, QtWidgets
+from PySide6 import QtCore, QtGui, QtTest, QtWidgets
 
 from mod_manager.ui.theme import tokens
 from mod_manager.ui.theme.colors import build_palette
 from mod_manager.ui.theme.stylesheet import build_stylesheet
 from mod_manager.ui.widgets.detail_view import DetailImageLabel, DetailPanel
+from mod_manager.ui.widgets.image_navigation import arrow_rects
+from tests.gui_background import DeferredRunner
 from tests.qt_support import dispose, qt_app
 from tests.window_fixture import WindowTestCase
 
@@ -214,3 +217,99 @@ class DetailPreviewWindowTests(WindowTestCase):
                     bottom = image.mapTo(panel.viewport(), QtCore.QPoint(0, image.height())).y()
                     self.assertLessEqual(bottom, panel.viewport().height() - tokens.DETAIL_MARGIN)
                     self.assertEqual(panel.verticalScrollBar().maximum(), 0)
+
+
+class LibraryCarouselTests(WindowTestCase):
+    config_overrides = {"mod_view_mode": "list", "gui_animations_enabled": False}
+
+    def show_gallery(self, colors: tuple[str | None, ...]):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        paths = []
+        for index, color in enumerate(colors):
+            path = Path(directory.name) / f"preview-{index}.png"
+            if color is None:
+                path.write_bytes(b"unreadable image")
+            else:
+                pixmap = QtGui.QPixmap(48, 48)
+                pixmap.fill(QtGui.QColor(color))
+                self.assertTrue(pixmap.save(str(path)))
+            paths.append(path)
+        self.window.library.snapshot = replace(
+            self.window.library.snapshot, artwork={self.mods[0].name: tuple(paths)},
+        )
+        self.window._apply_library_snapshot()
+        self.window.resize(1350, 1100)
+        self.window.show()
+        self.select_mod_rows(0)
+        settle(self.qt_app)
+        return self.window.detail_carousel.image
+
+    def assert_frame(self, image, color: str) -> None:
+        self.assertFalse(image.pixmap().isNull())
+        self.assertEqual(image.pixmap().toImage().pixelColor(0, 0), QtGui.QColor(color))
+
+    def test_detail_plays_visible_gallery_and_skips_an_unreadable_frame(self):
+        image = self.show_gallery(("red", None, "blue"))
+        timer = self.window.detail_carousel.timer
+        self.assert_frame(image, "red")
+        self.assertTrue(timer.isActive())
+        self.assertEqual(timer.interval(), 5000)
+
+        previous, following = image.findChildren(QtWidgets.QPushButton)
+        self.assertFalse(following.isVisible())
+        QtTest.QTest.mouseMove(image, image.rect().center())
+        self.assertTrue(previous.isVisible())
+        self.assertTrue(following.isVisible())
+        QtTest.QTest.mouseClick(following, QtCore.Qt.LeftButton)
+        self.assert_frame(image, "blue")
+        self.assertTrue(timer.isActive())
+
+        timer.timeout.emit()
+        self.assert_frame(image, "red")
+        self.window.detail_scroll.hide()
+        self.assertFalse(timer.isActive())
+        timer.timeout.emit()
+        self.assert_frame(image, "red")
+        self.window.detail_scroll.show()
+        settle(self.qt_app)
+        self.assertTrue(timer.isActive())
+
+    def test_tile_navigation_keeps_selection_and_details_frame(self):
+        self.show_gallery(("red", "blue"))
+        self.window._set_view_mode("tiles")
+        settle(self.qt_app)
+        view = self.window.tiles_view
+        delegate = self.window.tile_delegate
+        index = self.window.mods_model.index(0, 0)
+        image_rect = delegate.preview_rect(view.visualRect(index))
+        previous, following = arrow_rects(image_rect)
+        self.assertEqual(self.window._selected_mod_names(), [self.mods[0].name])
+        QtTest.QTest.mouseMove(view.viewport(), following.center())
+        QtTest.QTest.mouseClick(view.viewport(), QtCore.Qt.LeftButton, pos=following.center())
+        tile = delegate._pixmap_for(self.mods[0], image_rect.size())
+        self.assertEqual(tile.toImage().pixelColor(0, 0), QtGui.QColor("blue"))
+        self.assert_frame(self.window.detail_carousel.image, "red")
+        self.assertEqual(self.window._selected_mod_names(), [self.mods[0].name])
+        view.selectionModel().setCurrentIndex(index, QtCore.QItemSelectionModel.NoUpdate)
+        view.setFocus()
+        QtTest.QTest.keyClick(view, QtCore.Qt.Key_Left, QtCore.Qt.ControlModifier)
+        tile = delegate._pixmap_for(self.mods[0], image_rect.size())
+        self.assertEqual(tile.toImage().pixelColor(0, 0), QtGui.QColor("red"))
+        self.assertEqual(view.currentIndex(), index)
+        self.assertEqual(self.window._selected_mod_names(), [self.mods[0].name])
+        with patch.object(self.window, "_toggle_selected_mods") as toggle:
+            QtTest.QTest.mouseDClick(view.viewport(), QtCore.Qt.LeftButton, pos=previous.center())
+            toggle.assert_not_called()
+
+    def test_delayed_frame_completion_cannot_replace_the_current_frame(self):
+        image = self.show_gallery(("red", "green", "blue"))
+        runner = DeferredRunner()
+        self.window.images.runner = runner
+        image.imageRequested.emit(1)
+        image.imageRequested.emit(1)
+        self.assertEqual(len(runner.jobs), 2)
+        runner.complete()
+        self.assert_frame(image, "red")
+        runner.complete()
+        self.assert_frame(image, "blue")

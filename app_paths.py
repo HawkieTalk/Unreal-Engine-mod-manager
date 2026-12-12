@@ -8,7 +8,7 @@ from mod_manager.keyboard import default_bindings
 from pathlib import Path
 
 APP_NAME = "Mod Manager"
-APP_VERSION = "1.2.50"
+APP_VERSION = "1.2.51"
 INSTALL_MARKER = "mod-manager.machine"
 
 
@@ -88,6 +88,7 @@ DEFAULT_CONFIG = {
     "mod_view_mode": "list",
     "trash_view_mode": "list",
     "mod_details_visible": True,
+    "mod_image_interval_seconds": 5,
     "tile_size": 140,
     "window_width": 1200,
     "window_height": 750,

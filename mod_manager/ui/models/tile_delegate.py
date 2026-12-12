@@ -7,6 +7,7 @@ from PySide6 import QtCore, QtGui, QtWidgets
 from ...models import ModItem
 from .. import icons
 from ..theme import colors, tokens
+from ..widgets.image_navigation import IMAGE_DIRECTIONS, ImageCursor, arrow_rects
 from ..widgets.item_feedback import blend_color
 from ..widgets.label_chips import chip_tooltip, layout_chips, paint_chips
 from ..widgets.operation_feedback import paint_operation
@@ -30,6 +31,8 @@ class TileDelegate(QtWidgets.QStyledItemDelegate):
         super().__init__(parent)
         self.cfg = cfg
         self.image_cache = getattr(parent, "images", None)
+        self.artwork = {}
+        self._image_cursors = {}
         self.favorites: set[str] = set()
         self.show_favorites = True
         self.set_palette(palette or colors.build_palette("light"))
@@ -47,11 +50,54 @@ class TileDelegate(QtWidgets.QStyledItemDelegate):
         return QtCore.QSize(*tokens.tile_item_size(self.tile_size()))
 
     def clear_cache(self, mod_name: str | None = None) -> None:
+        if mod_name is None:
+            self._image_cursors.clear()
+        else:
+            self._image_cursors.pop(mod_name, None)
         if self.image_cache is not None:
             if mod_name is None:
                 self.image_cache.reset()
             else:
                 self.image_cache.invalidate(mod_name)
+
+    def set_artwork(self, artwork) -> None:
+        self.artwork = artwork
+        self._image_cursors = {
+            name: cursor for name, cursor in self._image_cursors.items()
+            if cursor.paths == artwork.get(name)
+        }
+
+    def _image_cursor(self, name: str) -> ImageCursor | None:
+        paths = self.artwork.get(name)
+        if paths and name not in self._image_cursors:
+            self._image_cursors[name] = ImageCursor(paths)
+        return self._image_cursors.get(name)
+
+    def artwork_path(self, name: str):
+        cursor = self._image_cursor(name)
+        return cursor.path if cursor else None
+
+    def can_navigate_image(self, index) -> bool:
+        mod = index.data(QtCore.Qt.UserRole)
+        cursor = self._image_cursor(mod.name) if mod else None
+        return cursor is not None and cursor.can_navigate
+
+    def navigation_at(self, index, image_rect: QtCore.QRect, pos: QtCore.QPoint):
+        if self.can_navigate_image(index):
+            return next((action for rect, action in zip(arrow_rects(image_rect), IMAGE_DIRECTIONS)
+                         if rect.contains(pos)), None)
+        return None
+
+    def preview_rect(self, item_rect: QtCore.QRect) -> QtCore.QRect:
+        option = QtWidgets.QStyleOptionViewItem()
+        option.rect = item_rect
+        return self._image_rect(self._content_rect(option))
+
+    def advance_image(self, index, step: int) -> None:
+        mod = index.data(QtCore.Qt.UserRole)
+        cursor = self._image_cursor(mod.name) if mod else None
+        if cursor:
+            cursor.advance(step)
 
     def set_favorites(self, favorites: set[str]) -> None:
         self.favorites = set(favorites)
@@ -124,6 +170,7 @@ class TileDelegate(QtWidgets.QStyledItemDelegate):
         hovered = bool(option.state & QtWidgets.QStyle.State_MouseOver)
         progress = feedback.value(index, "favorite", 1.0) if feedback else 1.0
         if self.show_favorites and (favorite or hovered or progress < 1.0):
+            painter.save()
             favorite_rect = self._favorite_rect(image_rect)
             painter.setOpacity(painter.opacity() * (progress if favorite else 1.0 - progress if not hovered else 1.0))
             self._draw_badge(painter, favorite_rect, qcolor(self.palette_colors.panel))
@@ -132,6 +179,12 @@ class TileDelegate(QtWidgets.QStyledItemDelegate):
                 qcolor(self.palette_colors.control_fg),
             )
             icon.paint(painter, favorite_rect, QtCore.Qt.AlignCenter)
+            painter.restore()
+        focused = bool(option.state & QtWidgets.QStyle.State_HasFocus)
+        if (hovered or focused) and self.can_navigate_image(index):
+            for arrow_rect, (_direction, icon_name, _tooltip) in zip(arrow_rects(image_rect), IMAGE_DIRECTIONS):
+                self._draw_badge(painter, arrow_rect, qcolor(self.palette_colors.panel))
+                icons.standard_icon(icon_name).paint(painter, arrow_rect, QtCore.Qt.AlignCenter)
         painter.restore()
 
     def _paint_labels(self, painter, option, index):
@@ -197,9 +250,7 @@ class TileDelegate(QtWidgets.QStyledItemDelegate):
         return option.rect.adjusted(inset, inset, -inset, -inset)
 
     def preview_size(self, item_rect: QtCore.QRect) -> QtCore.QSize:
-        option = QtWidgets.QStyleOptionViewItem()
-        option.rect = item_rect
-        return self._image_rect(self._content_rect(option)).size()
+        return self.preview_rect(item_rect).size()
 
     def _image_rect(self, rect: QtCore.QRect) -> QtCore.QRect:
         pad = tokens.TILE_CONTENT_PAD
@@ -238,6 +289,12 @@ class TileDelegate(QtWidgets.QStyledItemDelegate):
         metrics = QtGui.QFontMetrics(option.font)
         rect = self._content_rect(option)
         image_rect = self._image_rect(rect)
+        navigation = self.navigation_at(index, image_rect, pos)
+        if navigation:
+            step, _icon, text = navigation
+            key = QtCore.Qt.Key_Left if step < 0 else QtCore.Qt.Key_Right
+            shortcut = QtGui.QKeySequence(QtCore.QKeyCombination(QtCore.Qt.ControlModifier, key))
+            return f"{text} ({shortcut.toString(QtGui.QKeySequence.NativeText)})"
         for badge, text, label in self._label_badges(option, index):
             if badge.contains(pos):
                 return chip_tooltip(label, self._labels(index))
@@ -281,5 +338,11 @@ class TileDelegate(QtWidgets.QStyledItemDelegate):
     def _pixmap_for(self, mod: ModItem, size: QtCore.QSize) -> QtGui.QPixmap:
         if self.image_cache is None:
             return QtGui.QPixmap()
-        pixmap = self.image_cache.request(self.cfg, mod.name, size, cover=True)
+        cursor = self._image_cursor(mod.name)
+        if cursor:
+            pixmap = cursor.pixmap(lambda path: self.image_cache.request(
+                self.cfg, mod.name, size, cover=True, path=path,
+            ))
+        else:
+            pixmap = self.image_cache.request(self.cfg, mod.name, size, cover=True)
         return pixmap if pixmap is not None else QtGui.QPixmap()

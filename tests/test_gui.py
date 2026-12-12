@@ -1040,7 +1040,7 @@ class GuiTests(unittest.TestCase):
 
         picker.assert_not_called()
         tasks = import_batch.call_args.args[1]
-        self.assertIn(("image", _FAKE_DROP / "new.pak.png", "new.pak", False), tasks)
+        self.assertIn(("new_mod_image", _FAKE_DROP / "new.pak.png", "new.pak", False), tasks)
         self.assertIn(("mod", _FAKE_DROP / "new.pak", "", False), tasks)
 
     def test_drop_position_maps_to_mod_name_in_tile_view(self):

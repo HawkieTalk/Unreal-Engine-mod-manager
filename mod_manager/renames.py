@@ -14,9 +14,10 @@ from .custom_mod_settings import (
 from .i18n import t
 from .import_registry import _registry_path, _source_key
 from .links import mklink, unlink_path
+from .mod_artwork import GALLERY_DIRECTORY, IMAGES_DIRECTORY, MOD_PREVIEW_EXTENSIONS, gallery_directory
 from .models import ModItem
 from .mod_modes import RESERVED_MOD_DIRECTORIES
-from .mods import MOD_PREVIEW_EXTENSIONS, _mod_file, discover_mods
+from .mods import _mod_file, discover_mods
 from .platform_utils import is_junction
 from .storage_policy import storage_policy
 
@@ -248,11 +249,19 @@ def _prepare(cfg, mod, name, identifier):
     artwork = {}
     for _pinned, pairs in affected:
         for old_mod, new_mod in pairs:
-            for extension in MOD_PREVIEW_EXTENSIONS:
-                old = root / "images" / (old_mod.name + extension)
-                new = old.with_name(new_mod.name + extension)
-                if old_mod.name == new_mod.name or not _exists(old):
+            if old_mod.name == new_mod.name:
+                continue
+            candidates = [
+                (root / IMAGES_DIRECTORY / (old_mod.name + extension), new_mod.name + extension)
+                for extension in MOD_PREVIEW_EXTENSIONS
+            ]
+            gallery = root / GALLERY_DIRECTORY / old_mod.name
+            if _exists(gallery):
+                candidates.append((gallery_directory(root, old_mod.name), new_mod.name))
+            for old, artwork_name in candidates:
+                if not _exists(old):
                     continue
+                new = old.with_name(artwork_name)
                 if old.is_symlink() or not old.resolve().is_relative_to(root):
                     raise ValueError(t("rename_invalid"))
                 if _exists(new) and _key(old) != _key(new):

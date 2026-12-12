@@ -7,6 +7,7 @@ from typing import Callable
 from PySide6 import QtCore, QtGui, QtWidgets
 
 from ...settings_schema import CHOICE, COLOR, FLAG, FONT, INT, PATH, TEXT, SHORTCUTS, FieldSpec
+from .duration_spin_box import DurationSpinBox
 from .shortcut_editor import ShortcutSettings
 from ..theme import tokens
 from .buttons import icon_button
@@ -86,10 +87,11 @@ def build_field(spec: FieldSpec, value, parent=None) -> QtWidgets.QWidget:
         if value and widget.findText(str(value)) < 0:
             widget.addItem(str(value))
         widget.setCurrentText(str(value or ""))
-    elif spec.kind == INT and spec.suffix:
-        widget = QtWidgets.QSpinBox(parent)
+    elif spec.uses_spin_box:
+        widget = DurationSpinBox(parent) if spec.duration else QtWidgets.QSpinBox(parent)
         widget.setRange(spec.minimum, spec.maximum)
-        widget.setSuffix(spec.suffix)
+        if spec.suffix:
+            widget.setSuffix(spec.suffix)
         widget.setValue(int(value))
         return fixed_size_policy(widget)
     elif spec.kind == COLOR:
@@ -172,7 +174,7 @@ class FormBuilder:
 
         label = QtWidgets.QLabel(spec.label, self.host)
         label.setToolTip(spec.tooltip)
-        if spec.suffix:
+        if spec.uses_spin_box:
             label.setBuddy(field)
         label.setMinimumWidth(tokens.FORM_LABEL_MIN_WIDTH)
         return field, label, container

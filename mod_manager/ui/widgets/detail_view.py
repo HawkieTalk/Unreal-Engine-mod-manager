@@ -11,6 +11,7 @@ from ..theme import tokens
 from .style_utils import LINK, apply_margins, clear_layout, fixed_size_policy, set_variant
 from .buttons import icon_button
 from .flow_layout import FlowLayout
+from .image_navigation import IMAGE_DIRECTIONS, arrow_rects
 
 
 class DetailImageLabel(QtWidgets.QLabel):
@@ -49,6 +50,72 @@ class DetailImageLabel(QtWidgets.QLabel):
         )
         self.setPixmap(scaled)
         self.setFixedHeight(max(1, round(scaled.deviceIndependentSize().height())))
+
+
+class DetailPreviewImage(DetailImageLabel):
+    imageRequested = QtCore.Signal(int)
+
+    def __init__(self, parent=None):
+        super().__init__(QtGui.QPixmap(), parent)
+        self._can_navigate = False
+        self._hovered = False
+        self.setText(t("loading_preview"))
+        self.setAccessibleName(t("mod_image"))
+        self._arrows = []
+        for direction, icon_name, tooltip in IMAGE_DIRECTIONS:
+            arrow = icon_button(icon_name, tooltip, lambda step=direction: self.imageRequested.emit(step), self)
+            arrow.setFocusPolicy(QtCore.Qt.NoFocus)
+            arrow.hide()
+            self._arrows.append(arrow)
+
+    def show_frame(self, pixmap: QtGui.QPixmap) -> bool:
+        changed = self._source_pixmap.cacheKey() != pixmap.cacheKey()
+        if changed:
+            self.set_source_pixmap(pixmap)
+        return changed
+
+    def set_navigation_available(self, available: bool) -> None:
+        self._can_navigate = available
+        self.setFocusPolicy(QtCore.Qt.StrongFocus if available else QtCore.Qt.NoFocus)
+        self._update_arrows()
+
+    def resizeEvent(self, event) -> None:
+        super().resizeEvent(event)
+        self._update_arrows()
+
+    def enterEvent(self, event) -> None:
+        super().enterEvent(event)
+        self._hovered = True
+        self._update_arrows()
+
+    def leaveEvent(self, event) -> None:
+        super().leaveEvent(event)
+        self._hovered = False
+        self._update_arrows()
+
+    def focusInEvent(self, event) -> None:
+        super().focusInEvent(event)
+        self._update_arrows()
+
+    def focusOutEvent(self, event) -> None:
+        super().focusOutEvent(event)
+        self._update_arrows()
+
+    def keyPressEvent(self, event) -> None:
+        key = event.key()
+        if self._can_navigate and key in (QtCore.Qt.Key_Left, QtCore.Qt.Key_Right):
+            self.imageRequested.emit(-1 if key == QtCore.Qt.Key_Left else 1)
+            event.accept()
+            return
+        super().keyPressEvent(event)
+
+    def _update_arrows(self) -> None:
+        rectangles = arrow_rects(self.rect())
+        visible = self._can_navigate and (self._hovered or self.hasFocus()) and bool(rectangles)
+        for arrow, rect in zip(self._arrows, rectangles):
+            arrow.setGeometry(rect)
+        for arrow in self._arrows:
+            arrow.setVisible(visible)
 
 
 def detail_name_label(text: str, parent=None) -> QtWidgets.QLabel:

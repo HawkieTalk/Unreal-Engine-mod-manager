@@ -32,6 +32,7 @@ EXPECTED_ACTIONS = (
     )),
     ("preview", "Preview", (
         "Set preview image for selected mods from the clipboard or a file; confirm when applying to multiple mods",
+        t("add_mod_images_help"),
     )),
     ("page", "Page", ("Previous mods page", "Next mods page")),
 )

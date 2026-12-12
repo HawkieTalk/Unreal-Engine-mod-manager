@@ -62,7 +62,10 @@ class ImagePrefetchController(QtCore.QObject):
 
     def refresh(self):
         if not self._closed:
-            self.window.images.set_tile_window(self.window.cfg, self.requests())
+            delegate = self.window.tile_delegate
+            self.window.images.set_tile_window(
+                self.window.cfg, ((name, size, delegate.artwork_path(name)) for name, size in self.requests()),
+            )
 
     def shutdown(self):
         self._closed = True

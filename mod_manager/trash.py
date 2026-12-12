@@ -17,9 +17,10 @@ from .i18n import t
 from .import_registry import directory_mods, register_directory_mod, unregister_directory_mod
 from .imports import _remove_import_path
 from .labels import LabelDefinition
+from .mod_artwork import GALLERY_DIRECTORY, IMAGES_DIRECTORY, MOD_PREVIEW_EXTENSIONS, gallery_directory, gallery_images
 from .models import ModItem, OperationItem, OperationResult
 from .mod_modes import TRASH_DIRECTORY, internal_mod_icon
-from .mods import MOD_PREVIEW_EXTENSIONS, deactivate_mod_result
+from .mods import deactivate_mod_result
 from .progress import mod_activity
 from .platform_utils import hide_directory
 from .storage_policy import storage_policy
@@ -34,10 +35,15 @@ def remaining_days(entry: TrashEntry, now: datetime | None = None) -> int:
 
 def preview_path(entry: TrashEntry, cfg: dict | None = None) -> Path | None:
     for member in entry.data["files"]:
-        if Path(member["original"]).parent == Path("images"):
+        parent = Path(member["original"]).parent
+        if parent == IMAGES_DIRECTORY:
             path = _stored(entry.path, member["stored"])
             if path.is_file():
                 return path
+        elif parent == GALLERY_DIRECTORY:
+            images = gallery_images(_stored(entry.path, member["stored"]))
+            if images:
+                return images[0]
     if not entry.data["files"]:
         return None
     rule = entry.data.get("mod_icon_path")
@@ -47,7 +53,7 @@ def preview_path(entry: TrashEntry, cfg: dict | None = None) -> Path | None:
         except ValueError:
             rule = ""
     for member in entry.data["files"]:
-        if Path(member["original"]).parent == Path("images"):
+        if Path(member["original"]).parent in (IMAGES_DIRECTORY, GALLERY_DIRECTORY):
             continue
         path = internal_mod_icon({"mod_icon_path": rule or ""}, _stored(entry.path, member["stored"]))
         if path is not None:
@@ -116,6 +122,8 @@ def _entry_path(root: Path, identifier: str) -> Path:
 
 def _original(root: Path, relative: str) -> Path:
     relative = safe_relative_path(relative)
+    if relative.parent == GALLERY_DIRECTORY:
+        return gallery_directory(root, relative.name)
     path = root / relative
     if (relative.parts[0].casefold() == TRASH_DIRECTORY
             or not path.parent.resolve().is_relative_to(root.resolve())):
@@ -302,8 +310,11 @@ def trash_mod(cfg: dict, mod: ModItem, now: datetime | None = None) -> None:
     with storage_policy(config=cfg):
         data = _capture(cfg, mod, now)
         paths = list(dict.fromkeys(member.src.absolute() for member in mod.install_files))
-        paths.extend(root / "images" / (mod.name + extension) for extension in MOD_PREVIEW_EXTENSIONS
-                     if _exists(root / "images" / (mod.name + extension)))
+        legacy = (root / IMAGES_DIRECTORY / (mod.name + extension) for extension in MOD_PREVIEW_EXTENSIONS)
+        paths.extend(path for path in legacy if _exists(path))
+        gallery = root / GALLERY_DIRECTORY / mod.name
+        if _exists(gallery):
+            paths.append(gallery_directory(root, mod.name))
         for index, path in enumerate(paths):
             relative = path.relative_to(root).as_posix()
             _original(root, relative)
@@ -376,7 +387,9 @@ def _restore_targets(entry: TrashEntry, name: str) -> list[tuple[Path, Path]]:
     for member in entry.data["files"]:
         original = Path(member["original"])
         if name != entry.name:
-            if original.parent == Path("images"):
+            if original.parent == GALLERY_DIRECTORY:
+                original = original.with_name(name)
+            elif original.parent == IMAGES_DIRECTORY:
                 original = original.with_name(name + original.name[len(entry.name):])
             elif len(entry.data["files"]) > 1 and original.name != entry.name:
                 original = original.with_name(Path(name).stem + original.suffix)

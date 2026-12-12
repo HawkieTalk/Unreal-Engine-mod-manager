@@ -118,6 +118,7 @@ def build_mods_actions(window) -> IconToolbar:
         "install_selected": window._install_selected_mods,
         "uninstall_selected": window._uninstall_selected_mods,
         "set_image": window._set_mod_image,
+        "add_images": window._add_mod_images,
         "delete_mods": window._delete_selected_mods,
         "rename_mod": window._rename_selected_mod,
         "mod_settings": window._open_mod_settings,

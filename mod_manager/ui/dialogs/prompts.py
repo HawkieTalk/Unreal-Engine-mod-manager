@@ -64,10 +64,10 @@ def choose_color(parent, current: QtGui.QColor, title: str) -> QtGui.QColor:
     return QtWidgets.QColorDialog.getColor(current, parent, title)
 
 
-def choose_preview_image(parent, source, count: int, clipboard: bool = False) -> str:
+def choose_preview_image(parent, source, count: int, clipboard: bool = False, *, added: int = 0) -> str:
     from .preview_confirmation import PreviewConfirmationDialog
 
-    dialog = PreviewConfirmationDialog(parent, source, count, clipboard)
+    dialog = PreviewConfirmationDialog(parent, source, count, clipboard, added=added)
     try:
         dialog.exec()
         return dialog.choice

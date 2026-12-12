@@ -4,7 +4,7 @@ import unittest
 from copy import deepcopy
 from unittest.mock import patch
 
-from tests.qt_support import qt_available
+from tests.qt_support import dispose, qt_app, qt_available
 from tests.window_fixture import WindowTestCase
 
 from app_paths import DEFAULT_CONFIG
@@ -13,9 +13,60 @@ from mod_manager import settings_schema as schema
 from mod_manager.storage import create_game_profile
 
 if qt_available():
-    from PySide6 import QtGui, QtWidgets
+    from PySide6 import QtCore, QtGui, QtTest, QtWidgets
 
     from mod_manager.ui.theme import tokens
+    from mod_manager.ui.widgets.form import build_field
+
+
+@unittest.skipUnless(qt_available(), "PySide6 is not installed")
+class ImageIntervalFieldTest(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls.qt_app = qt_app()
+
+    def setUp(self) -> None:
+        self.field = build_field(schema.MOD_IMAGE_INTERVAL_FIELD, schema.mod_image_interval_seconds({}))
+        self.addCleanup(dispose, self.field)
+
+    def test_image_interval_arrows_repeat_one_second_at_a_time_and_stop_at_the_bounds(self):
+        field = self.field
+        self.assertEqual(field.text(), "5 s")
+        field.show()
+        self.qt_app.processEvents()
+        for start, sub_control, first, bound in (
+            (58, QtWidgets.QStyle.SubControl.SC_SpinBoxUp, 59, "1 min"),
+            (3, QtWidgets.QStyle.SubControl.SC_SpinBoxDown, 2, "1 s"),
+        ):
+            with self.subTest(start=start):
+                field.setValue(start)
+                option = QtWidgets.QStyleOptionSpinBox()
+                field.initStyleOption(option)
+                arrow = field.style().subControlRect(
+                    QtWidgets.QStyle.ComplexControl.CC_SpinBox, option, sub_control, field,
+                ).center()
+                QtTest.QTest.mousePress(field, QtCore.Qt.MouseButton.LeftButton, pos=arrow)
+                try:
+                    self.assertEqual(field.value(), first)
+                    repeated = QtTest.QSignalSpy(field.valueChanged)
+                    self.assertTrue(repeated.wait(1500))
+                    self.assertEqual(field.text(), bound)
+                finally:
+                    QtTest.QTest.mouseRelease(field, QtCore.Qt.MouseButton.LeftButton, pos=arrow)
+                QtTest.QTest.mouseClick(field, QtCore.Qt.MouseButton.LeftButton, pos=arrow)
+                self.assertEqual(field.text(), bound)
+
+    def test_image_interval_accepts_seconds_or_the_displayed_minute(self):
+        field = self.field
+        for value, seconds, rendered in (("59", 59, "59 s"), ("1 min", 60, "1 min"), ("60", 60, "1 min")):
+            with self.subTest(value=value):
+                field.selectAll()
+                QtTest.QTest.keyClicks(field.lineEdit(), value)
+                QtTest.QTest.keyClick(field, QtCore.Qt.Key.Key_Return)
+                self.assertEqual(field.value(), seconds)
+                self.assertEqual(field.text(), rendered)
+        QtTest.QTest.keyClick(field, QtCore.Qt.Key.Key_Down)
+        self.assertEqual(field.text(), "59 s")
 
 
 @unittest.skipUnless(qt_available(), "PySide6 is not installed")
@@ -38,6 +89,18 @@ class SettingsFormTest(WindowTestCase):
         for spec in schema.all_specs():
             self.assertEqual(self.form.fields[spec.key].toolTip(), spec.tooltip, spec.key)
             self.assertEqual(self.form.labels[spec.key].toolTip(), spec.tooltip, spec.key)
+
+    def test_image_interval_settings_only_persist_on_save(self):
+        field = self.form.fields[schema.MOD_IMAGE_INTERVAL]
+        field.setValue(60)
+        self.assertEqual(self.window.cfg[schema.MOD_IMAGE_INTERVAL], 5)
+        with patch("mod_manager.storage.save_config") as save:
+            self.window._save_settings()
+        self.assertEqual(save.call_args.args[0][schema.MOD_IMAGE_INTERVAL], 60)
+        self.assertEqual(self.window.cfg[schema.MOD_IMAGE_INTERVAL], 60)
+        field.setValue(59)
+        self.window.settings.reset()
+        self.assertEqual(field.text(), "1 min")
 
     def test_sections_are_rendered_in_schema_order(self):
         self.assertEqual(list(self.form.sections), [title for title, _specs in schema.SETTINGS_SECTIONS])
@@ -100,7 +163,7 @@ class OlderConfigTest(WindowTestCase):
 
     def setUp(self) -> None:
         super().setUp()
-        for key in ("ui_scale_percent", "gui_font_size", "placeholder_image_col_width"):
+        for key in ("ui_scale_percent", "gui_font_size", "placeholder_image_col_width", schema.MOD_IMAGE_INTERVAL):
             self.window.cfg.pop(key, None)
         self.use_inline_runner()
         self.window._open_settings_page()
@@ -108,6 +171,7 @@ class OlderConfigTest(WindowTestCase):
     def test_missing_keys_fall_back_to_the_defaults(self):
         for key in ("ui_scale_percent", "gui_font_size", "placeholder_image_col_width"):
             self.assertEqual(self.window.settings_form.fields[key].text(), str(DEFAULT_CONFIG[key]), key)
+        self.assertEqual(self.window.settings_form.fields[schema.MOD_IMAGE_INTERVAL].text(), "5 s")
 
     def test_saving_an_older_config_does_not_report_an_error(self):
         with patch("mod_manager.storage.save_config"):

@@ -73,7 +73,7 @@ class SettingsController(QtCore.QObject):
                 if spec.key in COLOR_ACTIONS:
                     key, icon_name, tooltip = COLOR_ACTIONS[spec.key]
                     action = (key, icon_name, tooltip, lambda k=spec.key: self.choose_color(k))
-                if spec.kind == INT and spec.depends_on is None and not spec.suffix:
+                if spec.kind == INT and spec.depends_on is None and not spec.uses_spin_box:
                     if pending_int is None:
                         pending_int = (spec, values[spec.key])
                     else:
