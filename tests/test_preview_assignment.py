@@ -2,15 +2,17 @@ from __future__ import annotations
 
 import shutil
 import tempfile
-from functools import partial
+from os import replace
 from pathlib import Path
 from unittest.mock import Mock, patch
 
 from PySide6 import QtCore, QtGui, QtTest
 
+from mod_manager.artwork import ARTWORK_SUFFIX
 from mod_manager.dragdrop import TransferredPaths
 from mod_manager.mods import mod_image_path
 from mod_manager.ui.image_clipboard import read_clipboard_image
+from mod_manager.ui.image_io import read_preview_image
 from tests.window_fixture import WindowTestCase
 
 
@@ -59,7 +61,7 @@ class PreviewAssignmentTests(WindowTestCase):
         clipboard.mimeData.return_value = mime
         self.start_patch("mod_manager.ui.image_clipboard.QtWidgets.QApplication.clipboard", return_value=clipboard)
         self.start_patch("mod_manager.ui.image_clipboard.read_native_clipboard_image", return_value=None)
-        self.start_patch("mod_manager.ui.image_clipboard.tempfile.NamedTemporaryFile", side_effect=partial(tempfile.NamedTemporaryFile, dir=self.root))
+        self.start_patch("mod_manager.artwork.tempfile.gettempdir", return_value=str(self.root))
         for module in ("mod_manager.ui.app", "mod_manager.ui.controllers.preview_controller"):
             self.start_patch(f"{module}.read_clipboard_image", side_effect=read_clipboard_image)
         return clipboard
@@ -73,7 +75,7 @@ class PreviewAssignmentTests(WindowTestCase):
                 self.window._handle_paste()
                 self.assert_preview("ui.pak")
                 self.assertEqual(self.window._selected_mod_names(), ["ui.pak"])
-                self.assertEqual(list(self.root.glob("mods_clip_*.png")), [])
+                self.assertEqual(list(self.root.glob("mods_clip_*")), [])
         self.confirm.assert_not_called()
         self.picker.assert_not_called()
 
@@ -96,7 +98,7 @@ class PreviewAssignmentTests(WindowTestCase):
         self.select_mod_rows(1)
         self.window._handle_paste()
         self.assert_preview("ui.pak", color)
-        self.assertEqual(list(self.root.glob("mods_clip_*.png")), [])
+        self.assertEqual(list(self.root.glob("mods_clip_*")), [])
 
     def test_cancel_qt_clipboard_offer_preserves_existing_preview(self):
         self.use_qt_clipboard()
@@ -144,7 +146,7 @@ class PreviewAssignmentTests(WindowTestCase):
         self.window._open_settings_page()
         self.window._handle_paste()
         self.assert_no_previews()
-        self.assertEqual(list(self.root.glob("mods_clip_*.png")), [])
+        self.assertEqual(list(self.root.glob("mods_clip_*")), [])
 
     def test_recording_ctrl_v_does_not_import_qt_bitmap(self):
         self.use_qt_clipboard()
@@ -171,12 +173,12 @@ class PreviewAssignmentTests(WindowTestCase):
                 error.assert_called_once()
                 self.assertIn("Cannot prepare", error.call_args.args[2])
             self.assert_preview("combat.pak", "blue")
-            self.assertEqual(list(self.root.glob("mods_clip_*.png")), [])
+            self.assertEqual(list(self.root.glob("mods_clip_*")), [])
 
     def assert_preview(self, name, color="red"):
         path = mod_image_path(self.window.cfg, name)
         self.assertIsNotNone(path)
-        image = QtGui.QImage(str(path))
+        image = read_preview_image(path)
         self.assertFalse(image.isNull())
         self.assertEqual(image.size(), QtCore.QSize(48, 24))
         self.assertEqual(image.pixelColor(20, 10), QtGui.QColor(color))
@@ -198,6 +200,9 @@ class PreviewAssignmentTests(WindowTestCase):
         self.confirm.assert_not_called()
         self.picker.assert_not_called()
         self.assertEqual(self.image.read_bytes(), original)
+        path = mod_image_path(self.window.cfg, "ui.pak")
+        self.assertEqual(path.suffix, ARTWORK_SUFFIX)
+        self.assertTrue(QtGui.QImage(str(path)).isNull())
 
     def test_paste_image_with_single_selected_mod_skips_picker_and_releases_temp(self):
         self.select_mod_rows(0)
@@ -406,20 +411,18 @@ class PreviewAssignmentTests(WindowTestCase):
         self.select_mod_rows(0, 1)
         self.clipboard_paths = [self.image]
         self.make_image("mods/images/combat.pak.png", "blue")
-        replace = Path.replace
-
         def replace_with_locked_target(source, destination):
-            if Path(destination).name == "combat.pak.png":
+            if Path(destination).name == f"combat.pak{ARTWORK_SUFFIX}":
                 raise PermissionError("preview is locked")
             return replace(source, destination)
 
-        with patch.object(Path, "replace", replace_with_locked_target), patch(
+        with patch("mod_manager.artwork.os.replace", replace_with_locked_target), patch(
             "mod_manager.ui.dialogs.prompts.show_warning"
         ) as warning:
             self.window._handle_paste()
         self.assert_preview("ui.pak")
         self.assert_preview("combat.pak", "blue")
-        self.assertFalse(list((self.source / "images").glob(".mod-preview-*")))
+        self.assertFalse(list((self.source / "images").glob(".mod-artwork-*")))
         self.assertIn("combat.pak", warning.call_args.args[2])
         self.assertIn("updated: 1. Failed: 1", self.window.context.status_text)
 

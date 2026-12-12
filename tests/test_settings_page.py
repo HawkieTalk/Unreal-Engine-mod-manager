@@ -187,6 +187,21 @@ class SettingsSaveTest(WindowTestCase):
         show_error.assert_called_once()
         self.assertIn("Mods per page must be between 1 and 1000.", show_error.call_args[0][2])
 
+    def test_import_settings_save_custom_extensions_without_changing_the_profile_filter(self):
+        fields = self.window.settings_form.fields
+        self.assertFalse(fields["custom_archive_import"].isChecked())
+        self.assertEqual(fields["custom_mod_extensions"].text(), "")
+        extensions = self.window.cfg["mod_extensions"]
+        fields["custom_archive_import"].setChecked(True)
+        fields["custom_mod_extensions"].setText(".ini, .zip")
+
+        with patch("mod_manager.storage.save_config"):
+            self.window._save_settings()
+
+        self.assertTrue(self.window.cfg["custom_archive_import"])
+        self.assertEqual(self.window.cfg["custom_mod_extensions"], ".ini, .zip")
+        self.assertEqual(self.window.cfg["mod_extensions"], extensions)
+
     def test_saving_a_new_state_column_width_resizes_the_column(self):
         self.window.settings_form.fields["placeholder_image_col_width"].setText("96")
 

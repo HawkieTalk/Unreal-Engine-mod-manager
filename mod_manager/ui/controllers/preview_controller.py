@@ -3,13 +3,13 @@ from __future__ import annotations
 from ...i18n import t
 
 from pathlib import Path
-import tempfile
 
 from ...dragdrop import read_clipboard_paths
 from ...mods import IMAGE_EXTENSIONS, import_mod_images
 from ..image_clipboard import read_clipboard_image
 from ..dialogs import prompts
-from ..image_source import PreviewSource, clipboard_source, read_preview_image
+from ..image_io import encode_png, read_preview_image
+from ..image_source import PreviewSource, clipboard_source
 
 
 class PreviewController:
@@ -85,11 +85,7 @@ class PreviewController:
 
             def worker():
                 try:
-                    with tempfile.TemporaryDirectory(prefix="mods-preview-") as staging:
-                        path = Path(staging) / "preview.png"
-                        if not image.save(str(path), "PNG"):
-                            raise OSError(t('cannot_prepare_the_preview_image'))
-                        return import_mod_images(cfg, names, path)
+                    return import_mod_images(cfg, names, encode_png(image, t('cannot_prepare_the_preview_image')))
                 finally:
                     source.close()
 

@@ -2,6 +2,8 @@ from __future__ import annotations
 
 import unittest
 
+from mod_manager.i18n import t
+
 from tests.qt_support import qt_available
 from tests.window_fixture import WindowTestCase
 
@@ -20,7 +22,11 @@ EXPECTED_TOOLBAR = (
 )
 
 EXPECTED_ACTIONS = (
-    ("manage", "Mods", ("Rename this mod and update its files, active installation, labels, favorites and presets in every linked profile.", "Move selected mods to trash")),
+    ("manage", "Mods", (
+        "Rename this mod and update its files, active installation, labels, favorites and presets in every linked profile.",
+        t("mod_settings_help"),
+        "Move selected mods to trash",
+    )),
     ("state", "Install", (
         "Install all mods on the current page", "Uninstall all mods on the current page", "Install selected mods", "Uninstall selected mods",
     )),

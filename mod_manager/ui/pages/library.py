@@ -120,6 +120,7 @@ def build_mods_actions(window) -> IconToolbar:
         "set_image": window._set_mod_image,
         "delete_mods": window._delete_selected_mods,
         "rename_mod": window._rename_selected_mod,
+        "mod_settings": window._open_mod_settings,
     })
     window.registry.extend(ACTIONS, toolbar.buttons.values())
     for key in SELECTION_ACTIONS:

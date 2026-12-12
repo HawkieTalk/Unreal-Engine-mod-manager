@@ -12,12 +12,13 @@ from typing import Callable
 from threading import Event
 
 from .archive_backend import ARCHIVE_EXTENSIONS, ArchiveError, extract_archive, safe_relative_path
+from .custom_mod_settings import custom_import_targets, register_custom_import
 from .import_registry import register_directory_mod
 from .mod_modes import RESERVED_MOD_DIRECTORIES, directory_mode
 from .import_io import check_cancelled, copy_import_file
 from .log import logger
 from .progress import report
-from .mods import IMAGE_EXTENSIONS, ensure_mod_records, import_mod_image, parse_extensions, parse_group_extensions
+from .mods import IMAGE_EXTENSIONS, discover_mods, ensure_mod_records, import_mod_image, parse_extensions, parse_group_extensions
 
 
 ConflictResolver = Callable[[str], str]
@@ -38,6 +39,15 @@ class ImportUnit:
 
 
 @dataclass
+class _ArchiveDraft:
+    mode: str
+    preserve_structure: bool
+    selected: set[int]
+    images: dict[int, Path] = field(default_factory=dict)
+    root: Path = Path(".")
+
+
+@dataclass
 class PreparedArchive:
     name: str
     root: Path
@@ -51,6 +61,54 @@ class PreparedArchive:
     directory_mode: bool = False
     artwork: tuple[Path, ...] = ()
     import_root: Path = Path(".")
+    custom_units: list[ImportUnit] = field(default_factory=list)
+    custom_mod_mode: str = "standard"
+    custom: bool = field(default=False, init=False)
+
+    def __post_init__(self) -> None:
+        self._regular_units = self.units
+        self._regular_directory_mode = self.directory_mode
+        self._regular_artwork = self.artwork
+        self._drafts = {
+            "regular": self._draft(),
+            "standard": _ArchiveDraft("separate", False, set(range(len(self.custom_units)))),
+            "directories": _ArchiveDraft(self.mode, self.preserve_structure, set(range(len(self.custom_units)))),
+        }
+
+    @property
+    def regular_available(self) -> bool:
+        return bool(self._regular_units)
+
+    @property
+    def custom_available(self) -> bool:
+        return bool(self.custom_units)
+
+    def _draft(self) -> _ArchiveDraft:
+        return _ArchiveDraft(self.mode, self.preserve_structure, self.selected, self.images, self.import_root)
+
+    def _draft_key(self) -> str:
+        return self.custom_mod_mode if self.custom else "regular"
+
+    def _restore_draft(self) -> None:
+        draft = self._drafts[self._draft_key()]
+        self.units = self.custom_units if self.custom else self._regular_units
+        self.artwork = () if self.custom else self._regular_artwork
+        self.directory_mode = self.custom_mod_mode == "directories" if self.custom else self._regular_directory_mode
+        self.mode, self.preserve_structure = draft.mode, draft.preserve_structure
+        self.selected, self.images, self.import_root = draft.selected, draft.images, draft.root
+
+    def set_import_kind(self, custom: bool) -> None:
+        available = self.custom_available if custom else self.regular_available
+        if available and custom != self.custom:
+            self._drafts[self._draft_key()] = self._draft()
+            self.custom = custom
+            self._restore_draft()
+
+    def set_custom_mod_mode(self, mode: str) -> None:
+        if self.custom and mode != self.custom_mod_mode and mode in ("standard", "directories"):
+            self._drafts[self._draft_key()] = self._draft()
+            self.custom_mod_mode = mode
+            self._restore_draft()
 
     def close(self) -> None:
         if self.owner is not None:
@@ -66,29 +124,40 @@ class PlannedMod:
     image: Path | None = None
     replace_existing: bool = False
     directories: tuple[Path, ...] = ()
+    custom_mod_mode: str = ""
 
     @property
     def targets(self) -> tuple[str, ...]:
         return (self.name,) if self.is_directory else tuple(relative.name for _source, relative in self.files)
 
 
-def scan_units(root: Path, cfg: dict) -> list[ImportUnit]:
+def _scan_archive(
+    root: Path, cfg: dict, cancelled: Event | None,
+) -> tuple[list[ImportUnit], list[ImportUnit], tuple[Path, ...]]:
     show_all, extensions, _include_folders = parse_extensions(cfg)
+    custom_all, custom_extensions, _custom_folders = parse_extensions({"mod_extensions": cfg.get("custom_mod_extensions")})
+    custom_enabled = bool(cfg.get("custom_archive_import"))
+    directories = directory_mode(cfg)
     grouped = parse_group_extensions(cfg)
-    members = []
+    excluded = ignored_extensions(cfg)
+    members, custom_members, artwork = [], [], []
     for source in sorted(root.rglob("*"), key=lambda path: path.as_posix().casefold()):
+        check_cancelled(cancelled)
         if source.is_symlink() or (hasattr(source, "is_junction") and source.is_junction()):
             raise ArchiveError(t('linked_import_paths_are_unsupported_value0', value0=f'{source.name}'))
-        if not source.is_file() or ignored_file(source, cfg) or source.suffix.lower() in IMAGE_EXTENSIONS:
-            continue
-        if not directory_mode(cfg) and not show_all and extensions and source.suffix.lower() not in extensions:
-            continue
-        if source.suffix.lower() in ARCHIVE_EXTENSIONS:
+        suffix = source.suffix.lower()
+        if not source.is_file() or suffix in excluded:
             continue
         relative = source.relative_to(root)
         safe_relative_path(relative.as_posix())
-        members.append(relative)
-    return group_members(members, grouped)
+        if custom_enabled and (custom_all or suffix in custom_extensions):
+            custom_members.append(relative)
+        if suffix in IMAGE_EXTENSIONS:
+            if directories:
+                artwork.append(relative)
+        elif suffix not in ARCHIVE_EXTENSIONS and (directories or show_all or not extensions or suffix in extensions):
+            members.append(relative)
+    return group_members(members, grouped), group_members(custom_members, grouped), tuple(artwork)
 
 
 def group_members(members: list[Path], grouped: list[str], directories: set[Path] | None = None) -> list[ImportUnit]:
@@ -121,21 +190,18 @@ def prepare_archive(source: Path, cfg: dict, cancelled: Event | None = None) -> 
             copy_import_file(source, snapshot, cancelled)
             extract_archive(snapshot, root, cancelled)
         check_cancelled(cancelled)
-        units = scan_units(root, cfg)
-        if not units:
+        units, custom_units, artwork = _scan_archive(root, cfg, cancelled)
+        if not units and not custom_units:
             raise ArchiveError(t('no_supported_mod_files_in_value0', value0=f'{source.name}'))
         prepared = PreparedArchive(
             source.name if source.is_dir() else source.stem, root, units, owner,
             str(cfg.get("archive_import_mode") or "together"),
             bool(cfg.get("archive_preserve_structure", False)), set(range(len(units))),
+            source_name=source.name, directory_mode=directory_mode(cfg), artwork=artwork,
+            custom_units=custom_units, custom_mod_mode="directories" if directory_mode(cfg) else "standard",
         )
-        prepared.source_name = source.name
-        prepared.directory_mode = directory_mode(cfg)
-        if prepared.directory_mode:
-            prepared.artwork = tuple(
-                path.relative_to(root) for path in sorted(root.rglob("*"))
-                if path.is_file() and path.suffix.lower() in IMAGE_EXTENSIONS and not ignored_file(path, cfg)
-            )
+        if not units:
+            prepared.set_import_kind(True)
         return prepared
     except Exception:
         owner.cleanup()
@@ -179,6 +245,7 @@ def _artwork_units(archive: PreparedArchive, parent: Path | None = None) -> list
 def create_plans(archives: list[PreparedArchive], choose: ConflictResolver) -> list[PlannedMod]:
     plans = []
     for archive in archives:
+        custom_mod_mode = archive.custom_mod_mode if archive.custom else ""
         if archive.mode == "together":
             base = archive.import_root if archive.preserve_structure else Path(".")
             if archive.preserve_structure:
@@ -187,7 +254,7 @@ def create_plans(archives: list[PreparedArchive], choose: ConflictResolver) -> l
                      if all(member.is_relative_to(base) for member in unit.members)]
             files = _container_files(archive, choose, units)
             if files:
-                plans.append(PlannedMod(archive.name, files, True))
+                plans.append(PlannedMod(archive.name, files, True, custom_mod_mode=custom_mod_mode))
         else:
             for index, unit in enumerate(archive.units):
                 if index not in archive.selected:
@@ -196,7 +263,10 @@ def create_plans(archives: list[PreparedArchive], choose: ConflictResolver) -> l
                 name = Path(unit.name).stem if preserve or archive.directory_mode else unit.name
                 units = [unit, *_artwork_units(archive, unit.members[0].parent)]
                 files = _container_files(archive, choose, units)
-                plans.append(PlannedMod(name, files, preserve or archive.directory_mode, archive.images.get(index)))
+                plans.append(PlannedMod(
+                    name, files, preserve or archive.directory_mode, archive.images.get(index),
+                    custom_mod_mode=custom_mod_mode,
+                ))
     return plans
 
 
@@ -277,6 +347,22 @@ def _remove_import_path(path: Path) -> None:
         path.unlink(missing_ok=True)
 
 
+def _validate_replacement(cfg: dict, plan: PlannedMod, root: Path) -> None:
+    targets = tuple(target.casefold() for target in plan.targets)
+    target_set = set(targets)
+    for registered in custom_import_targets(cfg):
+        existing = tuple(target.casefold() for target in registered)
+        if target_set.intersection(existing) and (not plan.custom_mod_mode or targets != existing):
+            raise ValueError(t("custom_import_group_conflict", name=plan.name))
+    if plan.custom_mod_mode:
+        for mod in discover_mods(cfg):
+            members = mod.install_files
+            if len(members) > 1 and all(member.src.parent == root for member in members):
+                existing_files = {member.src.name.casefold() for member in members}
+                if target_set.intersection(existing_files) and target_set != existing_files:
+                    raise ValueError(t("custom_import_group_conflict", name=plan.name))
+
+
 def _publish_files(cfg: dict, plan: PlannedMod, cancelled: Event | None) -> tuple[bool, str]:
     root = Path(cfg["mods_source_dir"]).expanduser()
     root.mkdir(parents=True, exist_ok=True)
@@ -289,6 +375,8 @@ def _publish_files(cfg: dict, plan: PlannedMod, cancelled: Event | None) -> tupl
         check_cancelled(cancelled)
         if safe_relative_path(plan.name).name != plan.name or plan.name.casefold() in RESERVED_MOD_DIRECTORIES:
             raise ValueError(t('invalid_mod_name_value0', value0=f'{plan.name}'))
+        if plan.replace_existing:
+            _validate_replacement(cfg, plan, root)
         for relative in plan.directories:
             (payload / safe_relative_path(relative.as_posix())).mkdir(parents=True, exist_ok=True)
         for source, relative in plan.files:
@@ -308,9 +396,14 @@ def _publish_files(cfg: dict, plan: PlannedMod, cancelled: Event | None) -> tupl
                 backups.append((backup, original))
             source.rename(target)
             published.append(target)
-        ensure_mod_records([plan.name])
-        if plan.is_directory:
-            register_directory_mod(cfg, plan.name)
+        if plan.custom_mod_mode:
+            register_custom_import(
+                cfg, plan.name, plan.targets, plan.custom_mod_mode, replace_existing=bool(backups),
+            )
+        else:
+            ensure_mod_records([plan.name])
+            if plan.is_directory:
+                register_directory_mod(cfg, plan.name)
     except Exception as exc:
         recovery_errors = []
         for path in reversed(published):
@@ -339,7 +432,7 @@ def _publish_files(cfg: dict, plan: PlannedMod, cancelled: Event | None) -> tupl
 
 
 def publish_plan(cfg: dict, plan: PlannedMod, cancelled: Event | None = None) -> tuple[bool, str]:
-    if directory_mode(cfg) and not plan.is_directory:
+    if directory_mode(cfg) and not plan.is_directory and not plan.custom_mod_mode:
         return False, t("directory_mode_import_folders")
     ok, message = _publish_files(cfg, plan, cancelled)
     if not ok:

@@ -164,8 +164,12 @@ class DetailPanel(QtWidgets.QScrollArea):
         self.layout.addWidget(widget)
         return widget
 
-    def add_heading(self, title: str, on_close: Callable | None = None, on_edit: Callable | None = None) -> None:
+    def add_heading(
+        self, title: str, on_close: Callable | None = None, on_edit: Callable | None = None,
+        on_settings: Callable | None = None,
+    ) -> None:
         label = QtWidgets.QLabel(title)
+        label.setTextFormat(QtCore.Qt.TextFormat.PlainText)
         label.setWordWrap(True)
         label.setMinimumWidth(0)
         policy = label.sizePolicy()
@@ -176,15 +180,17 @@ class DetailPanel(QtWidgets.QScrollArea):
         font.setPointSize(font.pointSize() + tokens.DETAIL_TITLE_FONT_STEP)
         font.setBold(True)
         label.setFont(font)
+        actions = []
         if on_edit is not None:
-            buttons = [label, icon_button("edit", t("rename_mod_help"), on_edit)]
-            if on_close is not None:
-                buttons.append(icon_button("remove", t("hide_details"), on_close))
-            self.add_row(*buttons)
-        elif on_close is None:
-            self.add_widget(label)
+            actions.append(icon_button("edit", t("rename_mod_help"), on_edit))
+        if on_settings is not None:
+            actions.append(icon_button("settings", t("mod_settings_help"), on_settings, accessible_name=t("mod_settings")))
+        if on_close is not None:
+            actions.append(icon_button("remove", t("hide_details"), on_close))
+        if actions:
+            self.add_row(label, *actions)
         else:
-            self.add_row(label, icon_button("remove", t('hide_details'), on_close))
+            self.add_widget(label)
 
     def add_actions(self, buttons: list[QtWidgets.QPushButton]) -> None:
         self.add_flow_row(buttons)

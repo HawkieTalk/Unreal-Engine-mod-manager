@@ -15,6 +15,7 @@ from ..dragdrop import clipboard_has_files, read_clipboard_paths
 from ..imports import ignored_file, regular_import_tasks
 from ..models import ModItem, OperationResult
 from ..renames import pending_renames, recover_renames
+from .controllers.mod_settings_controller import ModSettingsController
 from .controllers.rename_controller import RenameController
 from ..mod_modes import directory_mode
 from ..i18n import t
@@ -61,7 +62,7 @@ from ..storage import (
     normalize_game_profiles,
     save_config,
 )
-from ..settings_schema import QUICK_TOOLS, background_transparency
+from ..settings_schema import ARCHIVE_CUSTOM_MOD_MODE_FIELD, QUICK_TOOLS, background_transparency
 from . import icons
 from .image_clipboard import clipboard_has_image, read_clipboard_image
 from .pages.library import build_mods, build_mods_toolbar, build_mods_actions
@@ -156,6 +157,7 @@ class ModManagerGui(QtWidgets.QMainWindow):
         self.archive_import = ArchiveImportController(self)
         self.previews = PreviewController(self)
         self.renames = RenameController(self)
+        self.mod_settings = ModSettingsController(self)
         self._init_theme()
         self.context = AppContext(self.cfg, self.theme, self.runner)
         self.motion = MotionController(self)
@@ -1024,11 +1026,12 @@ class ModManagerGui(QtWidgets.QMainWindow):
         pending = self.runner.pending_mods
         for key, mods, installed in (("install_selected", selected, False), ("uninstall_selected", selected, True),
                                      ("install_page", self.current_mods_shown, False), ("uninstall_page", self.current_mods_shown, True)):
-            count = sum(mod.installed == installed and mod.name not in pending for mod in mods)
+            count = sum(mod.has_installation == installed and mod.name not in pending for mod in mods)
             button = self.mods_actions.button(key)
             button.setText(t(key, count=count))
             button.setEnabled(not self.operation_blocked and count > 0)
         self.mods_actions.button("rename_mod").setEnabled(enabled and len(selected) == 1)
+        self.mods_actions.button("mod_settings").setEnabled(enabled and len(selected) == 1)
 
     def _on_mod_selection_changed(self) -> None:
         self._update_mod_selection_actions()
@@ -1205,7 +1208,7 @@ class ModManagerGui(QtWidgets.QMainWindow):
         return button
 
     def _detail_state_button(self, mod: ModItem) -> QtWidgets.QPushButton:
-        action = "uninstall" if mod.installed else "install"
+        action = "uninstall" if mod.has_installation else "install"
         index = self.current_mods_shown.index(mod) + 1 if mod in self.current_mods_shown else 1
         button = text_button(
             _sys_str(action),
@@ -1263,13 +1266,14 @@ class ModManagerGui(QtWidgets.QMainWindow):
         return prompts.ask_yes_no(self, OVERWRITE_TITLE, question)
 
     def _overwrite_preflight(self, mods, approved):
-        current = [replace(mod, copy_install=is_copy_install(self.cfg)) for mod in mods]
+        current = [replace(mod, copy_install=is_copy_install(self.cfg))
+                   if mod.custom_settings.mode == "automatic" else mod for mod in mods]
         return not (set(existing_targets(current)) - approved) or self._confirm_overwrite(current)
 
     def _selected_mod_rows_for_state(self, installed: bool) -> list[int]:
         rows = self._selected_rows(self._current_mod_view())
         return [row + 1 for row in rows if row < len(self.current_mods_shown)
-                and self.current_mods_shown[row].installed == installed
+                and self.current_mods_shown[row].has_installation == installed
                 and self.current_mods_shown[row].name not in self.runner.pending_mods]
 
     def _toggle_selected_indexes(self, indexes: list[int]) -> None:
@@ -1279,10 +1283,10 @@ class ModManagerGui(QtWidgets.QMainWindow):
         selected = [mod for mod in selected if mod.name not in self.runner.pending_mods]
         if not selected:
             return
-        if not self._confirm_overwrite([m for m in selected if not m.installed]):
+        pending = [mod for mod in selected if not mod.has_installation]
+        if not self._confirm_overwrite(pending):
             return
         names = [m.name for m in selected]
-        pending = [mod for mod in selected if not mod.installed]
         approved = set(existing_targets(pending))
 
         def done(result):
@@ -1307,9 +1311,12 @@ class ModManagerGui(QtWidgets.QMainWindow):
     def _refresh_multi_detail(self, mods: list) -> None:
         self._clear_detail()
         installed = sum(1 for mod in mods if mod.installed)
-        not_installed = len(mods) - installed
+        active = sum(1 for mod in mods if mod.has_installation)
+        not_installed = len(mods) - active
         self.detail_scroll.add_heading(t('value0_mods_selected', value0=f'{len(mods)}'), self.details_button.click)
         self._detail_row(t('installed_mods'), str(installed))
+        if active > installed:
+            self._detail_row(t("mod_partially_installed"), str(active - installed))
         self._detail_row(t('not_installed_mods'), str(not_installed))
         install_button = QtWidgets.QPushButton(t('install_value0', value0=f'{not_installed}'))
         install_button.setIcon(self._icon("install"))
@@ -1318,11 +1325,11 @@ class ModManagerGui(QtWidgets.QMainWindow):
         install_button.setProperty("actionAvailable", not_installed > 0)
         install_button.setSizePolicy(QtWidgets.QSizePolicy.Fixed, QtWidgets.QSizePolicy.Fixed)
         install_button.clicked.connect(self._install_selected_mods)
-        uninstall_button = QtWidgets.QPushButton(t('uninstall_value0', value0=f'{installed}'))
+        uninstall_button = QtWidgets.QPushButton(t('uninstall_value0', value0=f'{active}'))
         uninstall_button.setIcon(self._icon("uninstall"))
         uninstall_button.setToolTip(t('uninstall_selected_mods_that_are_installed'))
-        uninstall_button.setEnabled(installed > 0)
-        uninstall_button.setProperty("actionAvailable", installed > 0)
+        uninstall_button.setEnabled(active > 0)
+        uninstall_button.setProperty("actionAvailable", active > 0)
         uninstall_button.setSizePolicy(QtWidgets.QSizePolicy.Fixed, QtWidgets.QSizePolicy.Fixed)
         uninstall_button.clicked.connect(self._uninstall_selected_mods)
         self.detail_scroll.add_actions([install_button, uninstall_button,
@@ -1387,9 +1394,14 @@ class ModManagerGui(QtWidgets.QMainWindow):
             self.detail_scroll.add_heading(t('no_mod_selected'), self.details_button.click)
             self.detail_scroll.add_text_row(t('details'), t('select_a_mod_to_see_its_information_and_available_actions'))
             return
-        self.detail_scroll.add_heading(mod.name, self.details_button.click, self._rename_selected_mod)
+        self.detail_scroll.add_heading(
+            mod.display_name, self.details_button.click, self._rename_selected_mod, self._open_mod_settings,
+        )
+        status = "installed_mods" if mod.installed else "not_installed_mods"
+        if mod.partially_installed:
+            status = "mod_partially_installed"
         self.detail_scroll.add_flow_row([
-            QtWidgets.QLabel(t('installed_mods') if mod.installed else t('not_installed_mods')),
+            QtWidgets.QLabel(t(status)),
             self._detail_favorite_button(mod), self._detail_state_button(mod),
             icon_button("delete", t("trash_help"), self._delete_selected_mods,
                         accessible_name=t("trash_delete_mods")),
@@ -1400,6 +1412,13 @@ class ModManagerGui(QtWidgets.QMainWindow):
             self._detail_row(t('grouped_files'), ", ".join(f.src.name for f in mod.files))
         self._detail_path_row(t('source'), mod.src)
         self._detail_path_row(t('destination'), mod.dest)
+        if mod.custom_settings.mode == "custom":
+            self.detail_scroll.add_fields([
+                (t("mod_settings_mode"), t("mod_settings_custom")),
+                (t("install_method"), t("mod_settings_copy" if mod.copy_install else "mod_settings_link")),
+            ])
+        if mod.custom_mod_mode:
+            self._detail_row(ARCHIVE_CUSTOM_MOD_MODE_FIELD.label, t(f"mod_mode_{mod.custom_mod_mode}"))
         self._detail_image(mod.name)
         self.detail_layout.addStretch(1)
 
@@ -1647,7 +1666,7 @@ class ModManagerGui(QtWidgets.QMainWindow):
             return
         page, label_filter, search, order = self._view_args()
         targets = tuple(mod for mod in self.current_mods_shown
-                        if not mod.installed and mod.name not in self.runner.pending_mods)
+                        if not mod.has_installation and mod.name not in self.runner.pending_mods)
         if not targets or not self._confirm_overwrite(list(targets)):
             return
         approved = set(existing_targets(list(targets)))
@@ -1671,7 +1690,7 @@ class ModManagerGui(QtWidgets.QMainWindow):
             return
         page, label_filter, search, order = self._view_args()
         targets = tuple(mod for mod in self.current_mods_shown
-                        if mod.installed and mod.name not in self.runner.pending_mods)
+                        if mod.has_installation and mod.name not in self.runner.pending_mods)
         if not targets:
             return
 
@@ -1788,10 +1807,10 @@ class ModManagerGui(QtWidgets.QMainWindow):
         approved = set(existing_targets(installing))
 
         def prepare():
+            validate_preset_plan(plan, self.cfg)
             return self._overwrite_preflight(installing, approved)
 
         def work():
-            validate_preset_plan(plan)
             return "", execute_preset_plan(plan, True)
 
         def done(result):
@@ -2049,6 +2068,9 @@ class ModManagerGui(QtWidgets.QMainWindow):
 
     def _rename_selected_mod(self) -> None:
         self.renames.open()
+
+    def _open_mod_settings(self) -> None:
+        self.mod_settings.open()
 
 
 def _app_icon() -> QtGui.QIcon | None:

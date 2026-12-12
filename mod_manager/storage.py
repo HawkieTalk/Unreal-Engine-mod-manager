@@ -11,6 +11,7 @@ from typing import Dict, List
 
 from app_paths import CONFIG_PATH, PRESETS_PATH, LABELS_PATH, PROFILE_DATA_DIR, DEFAULT_CONFIG
 
+from .custom_mod_settings import CUSTOM_INSTALL_KEY
 from .settings_schema import PROFILE_KEYS as GAME_PROFILE_KEYS, QUICK_TOOLS
 from .storage_policy import StorageError, current_policy, profile_config
 from .labels import LabelDefinition, LabelState, state_from_records, unique_names
@@ -351,14 +352,17 @@ def save_labels(labels: Dict[str, str]) -> None:
     for name, label in labels.items():
         rec = current.get(name, {})
         data[name] = {
+            **rec,
             "label": label,
             "labels": [label] if label else [],
             "last_managed": rec.get("last_managed"),
             "state": rec.get("state", "undefined"),
         }
     for name, rec in current.items():
-        if name not in data and (rec.get("last_managed") or rec.get("state") != "undefined"):
+        if name not in data and (rec.get("last_managed") or rec.get("state") != "undefined"
+                                 or rec.get(CUSTOM_INSTALL_KEY)):
             data[name] = {
+                **rec,
                 "label": "",
                 "labels": [],
                 "last_managed": rec.get("last_managed"),
@@ -402,10 +406,10 @@ def load_mod_records() -> Dict[str, Dict]:
         _save_mod_record_data(data)
     return data
 
-def save_mod_records(records: Dict[str, Dict]) -> None:
-    _save_mod_record_data(records)
+def save_mod_records(records: Dict[str, Dict], *, sync_legacy: bool = True) -> None:
+    _save_mod_record_data(records, sync_legacy=sync_legacy)
 
-def _save_mod_record_data(records: Dict[str, Dict]) -> None:
+def _save_mod_record_data(records: Dict[str, Dict], *, sync_legacy: bool = True) -> None:
     path = _active_profile_data_path(LABELS_PATH)
     data = dict(records)
     current = load_json(path, {})
@@ -417,7 +421,8 @@ def _save_mod_record_data(records: Dict[str, Dict]) -> None:
         if isinstance(favorites, dict) and favorites:
             data[FAVORITES_KEY] = favorites
     save_json(path, data)
-    _sync_legacy_records(LABELS_PATH, data)
+    if sync_legacy:
+        _sync_legacy_records(LABELS_PATH, data)
 
 
 def load_label_definitions() -> dict[str, LabelDefinition]:

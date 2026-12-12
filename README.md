@@ -139,6 +139,7 @@ python build-gui-exe.py --pyz
 - **Move selected mods to trash** deactivates them and keeps source files, artwork and metadata for 14 days. **Trash** restores mods inactive or permanently deletes selections; **Settings → Empty all trash now** clears every known library's trash after confirmation. Expired entries are removed at startup and hourly while the application is running; closed applications clean up on their next launch. Restore requires the original profile and library path, offers a new name for conflicts, and preserves current edits to existing presets. Missing files removed manually are reconciled when Trash refreshes.
 - Trash supports list and card views. The list fills the available width and gives extra room to mod names. Cards show retained artwork, including images inside mod folders, and a badge with the days remaining. Right-click entries to restore, permanently delete, or open the retained folder. The chosen view is saved independently from Library.
 - **Rename mod**, beside the name in details, beside Trash in the bottom toolbar, and in the context menu, renames one selected mod. File extensions and grouped-file extensions stay intact. Active installations, artwork, manual labels, favorites, and every preset reference follow the new name, including profiles that share the source folder. Automatic labels are recalculated from the new name. Conflicting names are rejected; interrupted changes are recovered on the next launch.
+- **Mod settings**, beside Rename, opens the Automatic / Custom switch for the selected mod. Custom sets the installation folder and method for the whole mod, including grouped files. The folder picker starts in the current valid folder or the game profile's mods folder. **Display name** changes how the mod appears in the library, even while installed. Leave it blank to use the source name. Search matches both names. Automatic follows the game profile and dims the fields in place. Switching back to Custom restores the draft. Uninstall the mod before changing its destination, installation method or Automatic / Custom mode.
 - GUI (PySide6/Qt) and CLI interfaces
 - The GUI sidebar opens Library, Labels, Presets, Game profiles, Cleanup, Trash, and Settings in the main window. Use the game selector to switch profiles; in narrow windows the sidebar uses icons with hover tooltips.
 - **Labels** lists the active game's labels, their modes and matching mod counts. Narrowing the list shows only a centered custom or mode icon; hover for the full label details and mod count. Select a label to rename it, choose **Manual** or **Automatic**, and inspect matching mods. Manual mode uses checked mods. Switching modes retains both sets of choices.
@@ -187,6 +188,7 @@ Choose **Use image** to apply it, **Choose file...** to select another image, or
 If no single usable image is available, the file chooser opens directly.
 Applying to multiple mods always requires confirmation; accepting the clipboard offer also confirms that batch.
 Preview files are stored locally in the source folder's `images` directory. Original image files are preserved.
+New preview and label icon copies use the portable `.mmimg` format, which Windows Explorer treats as a regular file without an image thumbnail. Mod Manager displays both new and existing artwork, and the new format can be read by applications that support it.
 For folder mods, a game profile can also specify **Icon path inside mod**, for example `assets/icon.png`.
 The path is relative to each mod folder; absolute paths and `..` are not allowed.
 A manually assigned preview takes priority. Missing or unreadable internal images use the usual placeholder and never prevent mod operations.
@@ -412,12 +414,16 @@ operate on the entire selected page; `toggle` acts only on the given indexes.
 The reserved `images` folder and temporary import folders are excluded. Loose files are not listed, and extension filters and recursive scanning do not split folder contents into separate mods.
 `standard` is the default and preserves the existing file, grouping and folder behavior.
 
-In Directories mode, import existing mod folders or archives. Individual mod files must first be placed in a folder.
-Archive import retains **Add files together**, individual selection and **Preserve archive folder structure**; every imported result is a folder.
+In Directories mode, regular imports use existing mod folders or archives. Individual mod files must first be placed in a folder.
+Regular archive import retains **Add files together**, individual selection and **Preserve archive folder structure**. Every regular import result is a folder in this mode.
 Together uses the archive name; separate results use the primary mod filename without its extension.
 Internal artwork is retained alongside the payload, with the same flattening or structure preservation selected for the archive.
 In separate mode, artwork is taken from the selected file group's containing folder and its subfolders.
 Set the profile's icon path to match the resulting layout, for example `icon.png` after flattening or `assets/icon.png` when that structure is preserved.
+
+To import a custom mod, enable **Allow custom archive imports** under **Settings → Import**. In the archive manager, select **Custom mod** under **Import as** and choose its format. **Standard** imports individual files or configured file groups. **Directories** imports folders and can keep the archive's folder structure. The format is set at import and appears in the mod's details. Import adds the mod to the library. Install it from the library when ready.
+
+Set **Custom mod extensions** to a comma-separated list such as `.ini,.pak` to narrow the files offered for custom import. Leave it empty to offer all file types, including images and nested archives. Nested archives are imported as files. **Ignored import extensions** still applies. Changes to these settings apply to future imports.
 
 When the destination file system reports no link support, the GUI and interactive text menus offer to save `copy` in the current game profile and retry only the failed installations. Declining keeps the profile unchanged. Existing successful links and installations stay in place; replacing a conflicting file requires separate confirmation. Failed attempts remain in the GUI session error history. One-shot CLI commands never prompt or change the install method automatically: use `games edit <profile-id> --install-mode copy`, then retry the failed installations.
 
@@ -518,6 +524,8 @@ python mod-manager.py presets delete 2,3
 --gui-theme system|light|dark
 --archive-import-mode together|separate
 --archive-preserve-structure / --no-archive-preserve-structure
+--custom-archive-import / --no-custom-archive-import
+--custom-mod-extensions <exts>             Comma-separated, e.g. .ini,.pak
 --import-ignore-extensions <exts>            Comma-separated, e.g. .txt,.md
 --gui-accent-color-mode system|custom
 --gui-accent-color <#rrggbb>

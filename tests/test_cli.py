@@ -170,6 +170,23 @@ class CliRequestTests(CliEnvironment, unittest.TestCase):
         self.assertEqual(self.request(["settings", "set"])[0], 0)
         self.assertEqual(self.config.read_bytes(), before)
 
+    def test_custom_archive_settings_are_global_and_keep_the_extension_list_when_disabled(self):
+        before = storage.load_config()
+        self.assertIs(before["custom_archive_import"], False)
+        code, _output, error = self.request([
+            "settings", "set", "--custom-archive-import", "--custom-mod-extensions", "INI,.Zip",
+        ])
+        self.assertEqual(code, 0, error)
+        cfg = storage.load_config()
+        self.assertIs(cfg["custom_archive_import"], True)
+        self.assertEqual(cfg["custom_mod_extensions"], "INI,.Zip")
+        self.assertEqual(cfg["mod_extensions"], before["mod_extensions"])
+        self.assertEqual(cfg["game_profiles"], before["game_profiles"])
+        self.assertEqual(self.request(["settings", "set", "--no-custom-archive-import"])[0], 0)
+        cfg = storage.load_config()
+        self.assertIs(cfg["custom_archive_import"], False)
+        self.assertEqual(cfg["custom_mod_extensions"], "INI,.Zip")
+
     def test_presets_save_list_toggle_delete(self):
         self.add_mods("a.pak")
         self.request(["mods", "install"])

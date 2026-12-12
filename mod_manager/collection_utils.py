@@ -24,7 +24,12 @@ def page_slice(items: list, page: int, cfg: dict) -> list:
 
 def filter_items_by_query(items: list[ModItem], query: str | Sequence[str]) -> list[ModItem]:
     queries = tuple(value.casefold() for value in filter_values(query or ()))
-    return [item for item in items if any(value in item.name.casefold() for value in queries)] if queries else items
+    if not queries:
+        return items
+    return [
+        item for item in items
+        if any(value in name.casefold() for name in (item.name, item.display_name) for value in queries)
+    ]
 
 
 def sort_items(items: list[ModItem], order_mode: str) -> list[ModItem]:

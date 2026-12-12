@@ -117,7 +117,7 @@ class TileDelegate(QtWidgets.QStyledItemDelegate):
         painter.drawText(
             name_badge.adjusted(inset, 0, -inset, 0),
             QtCore.Qt.AlignVCenter | QtCore.Qt.AlignLeft,
-            self._elided_mod_name(painter.fontMetrics(), t(state) + ": " + mod.name if state else mod.name,
+            self._elided_mod_name(painter.fontMetrics(), t(state) + ": " + mod.display_name if state else mod.display_name,
                                  name_badge.width() - inset * 2),
         )
         favorite = mod.name in self.favorites
@@ -246,9 +246,9 @@ class TileDelegate(QtWidgets.QStyledItemDelegate):
         if favorite_rect.contains(pos):
             return t('remove_from_favorites') if mod.name in self.favorites else t('add_to_favorites')
         if name_badge.contains(pos):
-            elided = self._elided_mod_name(metrics, mod.name, name_badge.width() - tokens.TILE_NAME_TEXT_INSET * 2)
-            if elided != mod.name:
-                return mod.name
+            elided = self._elided_mod_name(metrics, mod.display_name, name_badge.width() - tokens.TILE_NAME_TEXT_INSET * 2)
+            if elided != mod.display_name:
+                return mod.display_name
         return ""
 
     def _label_for_pos(self, option, index, pos: QtCore.QPoint) -> str:

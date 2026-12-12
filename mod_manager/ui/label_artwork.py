@@ -7,21 +7,21 @@ from PySide6 import QtCore, QtGui
 from ..i18n import t
 from ..label_icons import icon_path, store_icon
 from . import icons
+from .image_io import encode_png, image_reader, read_preview_image
 from .theme import tokens
 
 
 @lru_cache(maxsize=256)
 def _file_icon(path: str) -> QtGui.QIcon:
-    reader = QtGui.QImageReader(path)
-    reader.setAutoTransform(True)
-    size = reader.size()
-    if not size.isValid():
-        return QtGui.QIcon()
     extent = tokens.LABEL_ICON_PREVIEW_SIZE * max(tokens.ICON_SCALE_FACTORS)
-    ratio = min(extent / size.width(), extent / size.height())
-    scaled = QtCore.QSize(max(1, round(size.width() * ratio)), max(1, round(size.height() * ratio)))
-    reader.setScaledSize(scaled)
-    image = reader.read()
+    with image_reader(path) as reader:
+        size = reader.size()
+        if not size.isValid():
+            return QtGui.QIcon()
+        ratio = min(extent / size.width(), extent / size.height())
+        scaled = QtCore.QSize(max(1, round(size.width() * ratio)), max(1, round(size.height() * ratio)))
+        reader.setScaledSize(scaled)
+        image = reader.read()
     if image.isNull():
         return QtGui.QIcon()
     image = image.scaled(scaled, QtCore.Qt.IgnoreAspectRatio, QtCore.Qt.SmoothTransformation)
@@ -58,15 +58,9 @@ def invalidate_label_icons() -> None:
 
 
 def import_label_icon(path: str) -> str:
-    reader = QtGui.QImageReader(path)
-    reader.setAutoTransform(True)
-    image = reader.read()
+    image = read_preview_image(path)
     if image.isNull():
         raise ValueError(t("label_icon_unreadable"))
-    buffer = QtCore.QBuffer()
-    buffer.open(QtCore.QIODevice.WriteOnly)
-    if not image.save(buffer, "PNG"):
-        raise OSError(t("label_icon_unreadable"))
-    reference = store_icon(bytes(buffer.data()))
+    reference = store_icon(encode_png(image, t("label_icon_unreadable")))
     _file_icon.cache_clear()
     return reference

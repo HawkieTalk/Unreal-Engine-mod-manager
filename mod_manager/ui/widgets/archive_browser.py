@@ -6,12 +6,14 @@ from ...imports import PreparedArchive
 from ...import_preview import destination_rows, preview_plans
 from ...i18n import t
 from .plan_review import PlanTree
-from ...settings_schema import label_for, spec_for
+from ...settings_schema import ARCHIVE_CUSTOM_MOD_MODE_FIELD, ARCHIVE_IMPORT_KIND_FIELD, label_for, spec_for
+from ..image_io import read_preview_image
 from ..models.archive_model import ArchiveModModel
 from ..models.columns import configure_header
 from ..theme import tokens
 from .archive_selector import ArchiveSelector
 from .archive_root import ArchiveRootPicker
+from .form import FormBuilder, write_field
 from .style_utils import apply_margins
 from .toolbar import IconToolbar
 
@@ -33,6 +35,17 @@ class ArchiveBrowser(QtWidgets.QWidget):
         self.filename = QtWidgets.QLabel(self)
         self.filename.setTextInteractionFlags(QtCore.Qt.TextSelectableByMouse)
         self.filename.setWordWrap(True)
+        self.custom_options = FormBuilder(QtWidgets.QWidget(self))
+        self.import_kind = self.custom_options.add_spec(ARCHIVE_IMPORT_KIND_FIELD, "regular")
+        self.import_kind.setAccessibleName(ARCHIVE_IMPORT_KIND_FIELD.label)
+        self.import_kind.currentIndexChanged.connect(self._import_kind_changed)
+        self.custom_mod_mode = self.custom_options.add_spec(ARCHIVE_CUSTOM_MOD_MODE_FIELD, "standard")
+        self.custom_mod_mode.setAccessibleName(ARCHIVE_CUSTOM_MOD_MODE_FIELD.label)
+        self.custom_mod_mode.currentIndexChanged.connect(self._custom_mode_changed)
+        self.regular_unavailable = QtWidgets.QLabel(t("archive_import_regular_unavailable"), self)
+        self.regular_unavailable.setWordWrap(True)
+        self.custom_options.add_row_widget(self.regular_unavailable)
+        self.custom_options.host.hide()
         self.together = QtWidgets.QCheckBox(t('add_files_together'), self)
         self.together.setToolTip(spec_for("archive_import_mode").tooltip)
         self.preserve = QtWidgets.QCheckBox(label_for("archive_preserve_structure"), self)
@@ -77,6 +90,7 @@ class ArchiveBrowser(QtWidgets.QWidget):
         layout = apply_margins(QtWidgets.QVBoxLayout(self), spacing=tokens.SPACE_LG)
         layout.addWidget(self.selector)
         layout.addWidget(self.filename)
+        layout.addWidget(self.custom_options.host)
         layout.addLayout(options)
         layout.addWidget(self.toolbar)
         layout.addLayout(content, 1)
@@ -117,23 +131,50 @@ class ArchiveBrowser(QtWidgets.QWidget):
         self.filename.setVisible(len(archives) == 1)
         if self.archive is not previous:
             self._switch_archive(self.selector.currentIndex(), QtCore.QModelIndex())
+        else:
+            self.update_destination_preview()
 
     def _switch_archive(self, current, _previous) -> None:
         archive = self.archive
-        self.model.set_archive(archive)
+        if archive is not None:
+            self.filename.setText(archive.source_name or archive.name)
+        self._refresh_archive()
+        self.archiveChanged.emit(current.row())
+
+    def _refresh_archive(self) -> None:
+        archive = self.archive
+        self.custom_options.host.setVisible(archive is not None and archive.custom_available)
         if archive is None:
+            self.model.set_archive(None)
             return
-        self.filename.setText(archive.source_name or archive.name)
-        self.together.blockSignals(True)
-        self.preserve.blockSignals(True)
-        self.together.setChecked(archive.mode == "together")
-        self.preserve.setChecked(archive.preserve_structure)
-        self.together.blockSignals(False)
-        self.preserve.blockSignals(False)
+        self.custom_options.set_row_visible(ARCHIVE_CUSTOM_MOD_MODE_FIELD.key, archive.custom)
+        self.import_kind.setEnabled(archive.regular_available)
+        self.regular_unavailable.setVisible(not archive.regular_available)
+        individual = archive.custom and archive.custom_mod_mode == "standard"
+        for option, setting in ((self.together, "archive_import_mode"), (self.preserve, "archive_preserve_structure")):
+            option.setEnabled(not individual)
+            option.setToolTip(t("archive_custom_standard_help") if individual else spec_for(setting).tooltip)
+        with (QtCore.QSignalBlocker(self.import_kind), QtCore.QSignalBlocker(self.custom_mod_mode),
+              QtCore.QSignalBlocker(self.together), QtCore.QSignalBlocker(self.preserve)):
+            write_field(self.import_kind, "custom" if archive.custom else "regular")
+            write_field(self.custom_mod_mode, archive.custom_mod_mode)
+            self.together.setChecked(archive.mode == "together")
+            self.preserve.setChecked(archive.preserve_structure)
+        self.model.set_archive(archive)
         self._update_actions()
         self.update_preview()
-        self.archiveChanged.emit(current.row())
-        self.update_destination_preview()
+
+    def _import_kind_changed(self, _index: int) -> None:
+        archive = self.archive
+        if archive is not None:
+            archive.set_import_kind(self.import_kind.currentData() == "custom")
+            self._refresh_archive()
+
+    def _custom_mode_changed(self, _index: int) -> None:
+        archive = self.archive
+        if archive is not None:
+            archive.set_custom_mod_mode(self.custom_mod_mode.currentData())
+            self._refresh_archive()
 
     def _update_actions(self) -> None:
         separate = self.archive is not None and self.archive.mode == "separate"
@@ -175,7 +216,7 @@ class ArchiveBrowser(QtWidgets.QWidget):
     def update_preview(self, *_args) -> None:
         archive = self.archive
         path = archive.images.get(self.selected_row) if archive and archive.mode == "separate" else None
-        pixmap = QtGui.QPixmap(str(path)) if path else QtGui.QPixmap()
+        pixmap = QtGui.QPixmap.fromImage(read_preview_image(path)) if path else QtGui.QPixmap()
         self.preview.clear()
         if pixmap.isNull():
             self.preview.setText(t('select_a_mod_to_assign_a_preview') if archive and archive.mode == "separate" else t('files_will_be_added_together'))

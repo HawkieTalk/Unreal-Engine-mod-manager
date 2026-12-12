@@ -6,6 +6,7 @@ from pathlib import Path
 
 from PySide6 import QtCore, QtGui, QtWidgets
 
+from ..image_io import image_reader
 from ..theme import tokens
 from .style_utils import apply_margins
 
@@ -28,12 +29,11 @@ class PreviewConfirmationContent(QtWidgets.QWidget):
         self.preview = QtWidgets.QLabel(self)
         self.preview.setAlignment(QtCore.Qt.AlignCenter)
         self.preview.setFixedHeight(tokens.PREVIEW_CONFIRM_IMAGE_SIZE)
-        reader = QtGui.QImageReader(str(source))
-        reader.setAutoTransform(True)
-        size = reader.size()
-        if size.isValid():
-            size.scale(tokens.PREVIEW_CONFIRM_IMAGE_SIZE, tokens.PREVIEW_CONFIRM_IMAGE_SIZE, QtCore.Qt.KeepAspectRatio)
-            reader.setScaledSize(size)
-        self.preview.setPixmap(QtGui.QPixmap.fromImage(reader.read()))
+        with image_reader(source) as reader:
+            size = reader.size()
+            if size.isValid():
+                size.scale(tokens.PREVIEW_CONFIRM_IMAGE_SIZE, tokens.PREVIEW_CONFIRM_IMAGE_SIZE, QtCore.Qt.KeepAspectRatio)
+                reader.setScaledSize(size)
+            self.preview.setPixmap(QtGui.QPixmap.fromImage(reader.read()))
         self.preview.setAccessibleName(t('preview_image_to_apply'))
         layout.addWidget(self.preview)

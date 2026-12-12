@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from .custom_mod_settings import ModInstallSettings
 from .i18n import t
 
 from dataclasses import dataclass
@@ -20,6 +21,23 @@ class ModItem:
     installed: bool
     files: tuple[ModFile, ...] = ()
     copy_install: bool = False
+    custom_settings: ModInstallSettings = ModInstallSettings()
+    partially_installed: bool = False
+    custom_install_key: str = ""
+    custom_source_root: Path | None = None
+    custom_copies: tuple[tuple[str, tuple[int, int]], ...] = ()
+    broken_link: bool = False
+    custom_mod_mode: str = ""
+
+    @property
+    def display_name(self) -> str:
+        if self.custom_settings.mode == "custom" and self.custom_settings.display_name:
+            return self.custom_settings.display_name
+        return self.name
+
+    @property
+    def has_installation(self) -> bool:
+        return self.installed or self.partially_installed
 
     @property
     def install_files(self) -> tuple[ModFile, ...]:

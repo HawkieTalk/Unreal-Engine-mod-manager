@@ -46,8 +46,8 @@ def ask_yes_no(parent, title: str, message: str, *, default_no: bool = False) ->
     return answer == QtWidgets.QMessageBox.Yes
 
 
-def choose_directory(parent, title: str) -> str:
-    return QtWidgets.QFileDialog.getExistingDirectory(parent, title)
+def choose_directory(parent, title: str, directory: str = "") -> str:
+    return QtWidgets.QFileDialog.getExistingDirectory(parent, title, directory)
 
 
 def choose_files(parent, title: str, file_filter: str = "") -> list[str]:
@@ -100,6 +100,16 @@ def choose_mod_name(parent, mod) -> tuple[str, bool]:
     try:
         accepted = dialog.exec() == QtWidgets.QDialog.Accepted
         return dialog.new_name, accepted
+    finally:
+        dialog.deleteLater()
+
+
+def choose_mod_settings(parent, cfg, mod):
+    from .mod_settings import ModSettingsDialog
+    dialog = ModSettingsDialog(parent, cfg, mod)
+    try:
+        accepted = dialog.exec() == QtWidgets.QDialog.Accepted
+        return dialog.settings if accepted else None
     finally:
         dialog.deleteLater()
 

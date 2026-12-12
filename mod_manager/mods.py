@@ -5,19 +5,24 @@ from .library_filters import filter_values
 
 from .i18n import t
 
-import shutil
 import os
 import tempfile
 from dataclasses import replace
 from pathlib import Path
 from typing import Dict, List, Tuple
 
+from .artwork import ARTWORK_SUFFIX, read_artwork, write_artwork
+from .custom_mod_settings import (
+    CUSTOM_INSTALL_KEY, CustomImport, copy_receipts, custom_imports, custom_record, is_link_to, load_install_records,
+    mod_settings_identity, owned_install_files, path_identity, record_settings,
+    update_copy_receipts, validate_custom_destination, validate_mod_settings, validate_saved_mod_settings,
+)
 from .models import ModFile, ModItem, OperationFailure, OperationItem, OperationResult
 from .mod_modes import RESERVED_MOD_DIRECTORIES, directory_mode, internal_mod_icon
 from .labels import ResolvedLabels, label_names, state_from_records
 from .links import (
-    UNSUPPORTED_LINK_MESSAGE, UNSUPPORTED_LINKS,
-    copy_batch, mklink, mklink_batch, remove_path, unlink_path,
+    TARGET_EXISTS, UNSUPPORTED_LINK_MESSAGE, UNSUPPORTED_LINKS,
+    copy_batch, copy_path, mklink, mklink_batch, remove_path, unlink_broken_link, unlink_path,
 )
 from .platform_utils import is_junction, is_windows
 from .storage import (
@@ -36,6 +41,7 @@ from .progress import mod_activity, report
 from .storage_policy import profile_config
 
 IMAGE_EXTENSIONS = (".png", ".gif", ".jpg", ".jpeg", ".bmp", ".webp", ".ppm", ".pgm")
+MOD_PREVIEW_EXTENSIONS = (ARTWORK_SUFFIX, *IMAGE_EXTENSIONS)
 
 def _name_without_prefix(name: str, link_prefix: str) -> str:
     if not link_prefix:
@@ -135,20 +141,32 @@ def _mod_file(p: Path, is_dir: bool, dst_dir: Path, link_prefix: str) -> ModFile
     dest = dst_dir / (p.name if is_dir else _link_dest_name(p, link_prefix))
     return ModFile(src=p, dest=dest, is_dir=is_dir)
 
-def _build_mod(members: List[ModFile], group_exts: List[str], copy_install: bool) -> ModItem:
-    """Turn one or more member files into a mod named after its primary member."""
-    if len(members) > 1:
+def _build_mod(members: List[ModFile], group_exts: List[str], copy_install: bool,
+               cfg: dict, records: dict, imported: CustomImport | None = None) -> ModItem:
+    if len(members) > 1 and imported is None:
         members = sorted(members, key=lambda f: (group_exts.index(f.src.suffix.lower()), f.src.name.lower()))
+    identity = imported.record_key if imported else mod_settings_identity(cfg, members[0].src)
+    settings_entry = custom_record(records, members[0].src.name, identity)
+    settings = record_settings(settings_entry)
+    custom = settings.mode == "custom"
+    if custom:
+        members = [replace(member, dest=Path(settings.folder) / member.dest.name) for member in members]
+        copy_install = settings.install_mode == "copy"
     primary = members[0]
-    return ModItem(
-        name=primary.src.name,
-        src=primary.src,
-        dest=primary.dest,
-        is_dir=primary.is_dir,
-        installed=all(_is_installed(f.dest) for f in members),
-        files=tuple(members) if len(members) > 1 else (),
-        copy_install=copy_install,
+    mod = ModItem(
+        name=primary.src.name, src=primary.src, dest=primary.dest, is_dir=primary.is_dir,
+        installed=not custom and all(_is_installed(member.dest) for member in members),
+        files=tuple(members) if len(members) > 1 else (), copy_install=copy_install,
+        custom_settings=settings, custom_install_key=identity if custom or imported else "",
+        custom_source_root=Path(cfg.get("mods_source_dir") or "").expanduser().absolute() if custom else None,
+        custom_copies=copy_receipts(settings_entry) if custom else (),
+        custom_mod_mode=imported.mode if imported else "",
     )
+    if custom:
+        owned = owned_install_files(mod)
+        mod.installed = len(owned) == len(members) and all(member.dest.exists() for member in owned)
+        mod.partially_installed = bool(owned) and not mod.installed
+    return mod
 
 def discover_mods(cfg: Dict) -> List[ModItem]:
     src_dir = Path(cfg.get("mods_source_dir") or "").expanduser()
@@ -165,11 +183,16 @@ def discover_mods(cfg: Dict) -> List[ModItem]:
     if not src_dir.exists():
         return []
 
+    records = load_install_records(cfg)
+    imported_mods = custom_imports(cfg, records)
+    imported_names = {target.casefold() for imported in imported_mods for target in imported.targets}
     order: List = []
     groups: Dict = {}
     from .import_registry import directory_mods
 
     for p, is_dir in _iter_mod_sources(src_dir, recursive, include_folders, directory_mods(cfg)):
+        if p.parent == src_dir and p.name.casefold() in imported_names:
+            continue
         if directory_mode(cfg) and not is_dir:
             continue
         if not is_dir and not (show_all or p.suffix.lower() in exts):
@@ -181,23 +204,78 @@ def discover_mods(cfg: Dict) -> List[ModItem]:
             groups[key] = []
             order.append(key)
         groups[key].append(_mod_file(p, is_dir, dst_dir, link_prefix))
-    return [_build_mod(groups[key], group_exts, copy_install) for key in order]
+    items = [_build_mod(groups[key], group_exts, copy_install, cfg, records) for key in order]
+    for imported in imported_mods:
+        primary = src_dir / imported.targets[0]
+        if not (primary.is_dir() if imported.is_directory else primary.is_file()):
+            continue
+        members = [_mod_file(src_dir / name, imported.is_directory, dst_dir, link_prefix)
+                   for name in imported.targets]
+        items.append(_build_mod(members, group_exts, copy_install, cfg, records, imported))
+    return items
 
 def list_installed_mods(cfg: Dict) -> List[ModItem]:
     items = discover_mods(cfg)
     return [m for m in items if m.installed]
 
+def _custom_link_candidates(cfg: dict):
+    root = Path(cfg.get("mods_source_dir") or "").expanduser().absolute()
+    link_prefix = (cfg.get("link_prefix") or "").strip()
+    group_extensions = parse_group_extensions(cfg)
+    records = load_install_records(cfg)
+    imported_groups = {item.record_key: item for item in custom_imports(cfg, records)}
+    for name, record in records.items():
+        entries = record.get(CUSTOM_INSTALL_KEY)
+        if not isinstance(entries, dict):
+            continue
+        for identity in entries:
+            imported = imported_groups.get(identity)
+            relative = Path(imported.targets[0] if imported else identity)
+            if relative.drive or relative.root or ".." in relative.parts or relative.name != name:
+                continue
+            settings = record_settings(custom_record({name: record}, name, identity))
+            if settings.mode != "custom" or settings.install_mode != "link":
+                continue
+            try:
+                if validate_mod_settings(cfg, settings) != settings:
+                    continue
+            except (OSError, ValueError):
+                continue
+            primary = root / relative
+            sources = [primary]
+            if imported:
+                sources = [root / leaf for leaf in imported.targets]
+            elif primary.suffix.lower() in group_extensions:
+                sources.extend(primary.parent / (primary.stem + extension) for extension in group_extensions)
+            folder = Path(settings.folder)
+            for source in dict.fromkeys(sources):
+                destination = folder / (
+                    source.name if imported and imported.is_directory else _link_dest_name(source, link_prefix)
+                )
+                yield destination, source
+                junction = folder / source.name
+                if junction != destination and (junction.is_symlink() or is_junction(junction)):
+                    yield junction, source
+
+
 def list_broken_links(cfg: Dict) -> List[ModItem]:
     directory = Path(cfg.get("game_mods_dir") or "").expanduser()
-    if not cfg.get("game_mods_dir") or not directory.is_dir():
-        return []
+    candidates = {}
+    if cfg.get("game_mods_dir") and directory.is_dir():
+        candidates.update((path.absolute(), None) for path in directory.iterdir())
+    for destination, target in _custom_link_candidates(cfg):
+        candidates.setdefault(destination, target)
     broken = []
-    for destination in sorted(directory.iterdir(), key=lambda path: path.name.lower()):
-        if (destination.is_symlink() or is_junction(destination)) and not destination.exists():
-            target = Path(os.readlink(destination))
-            if not target.is_absolute():
-                target = destination.parent / target
-            broken.append(ModItem(destination.name, target, destination, is_junction(destination), True))
+    for destination in sorted(candidates, key=lambda path: (str(path.parent).lower(), path.name.lower())):
+        target = candidates[destination]
+        junction = is_junction(destination)
+        if not (destination.is_symlink() or junction) or destination.exists():
+            continue
+        if target is not None and not is_link_to(destination, target):
+            continue
+        if target is None:
+            target = destination.parent / os.readlink(destination)
+        broken.append(ModItem(destination.name, target, destination, junction, True, broken_link=True))
     return broken
 
 def is_copy_install(cfg: Dict) -> bool:
@@ -241,44 +319,33 @@ def import_mod_file(cfg: Dict, src: Path, replace: bool = False, target_name: st
 
 def mod_image_path(cfg: Dict, mod_name: str) -> Path | None:
     images_dir = Path(cfg.get("mods_source_dir") or "").expanduser() / "images"
-    for ext in IMAGE_EXTENSIONS:
+    for ext in MOD_PREVIEW_EXTENSIONS:
         candidate = images_dir / f"{mod_name}{ext}"
         if candidate.is_file():
             return candidate
     return internal_mod_icon(cfg, images_dir.parent / mod_name)
 
-def import_mod_image(cfg: Dict, mod_name: str, src: Path) -> Tuple[bool, str]:
-    from .image import save_as_png
+def import_mod_image(cfg: Dict, mod_name: str, src: Path | bytes) -> Tuple[bool, str]:
     images_dir = Path(cfg.get("mods_source_dir") or "").expanduser() / "images"
-    images_dir.mkdir(parents=True, exist_ok=True)
-    dst_png = images_dir / f"{mod_name}.png"
-    if src.suffix.lower() == ".png" and src.resolve() == dst_png.resolve():
-        return True, dst_png.name
-    if save_as_png(src, dst_png):
-        return True, dst_png.name
-    dst = images_dir / f"{mod_name}{src.suffix.lower()}"
-    if src.resolve() != dst.resolve():
-        shutil.copy2(src, dst)
+    dst = images_dir / f"{mod_name}{ARTWORK_SUFFIX}"
+    try:
+        if isinstance(src, Path):
+            data = read_artwork(src) or src.read_bytes()
+        else:
+            data = src
+        write_artwork(dst, data)
+    except (OSError, ValueError) as exc:
+        return False, str(exc)
     return True, dst.name
 
-def import_mod_images(cfg: Dict, names: list[str], src: Path) -> tuple[list[str], list[str]]:
+def import_mod_images(cfg: Dict, names: list[str], src: Path | bytes) -> tuple[list[str], list[str]]:
     applied, errors = [], []
-    images_dir = Path(cfg.get("mods_source_dir") or "").expanduser() / "images"
     for name in names:
-        try:
-            images_dir.mkdir(parents=True, exist_ok=True)
-            with tempfile.TemporaryDirectory(prefix=".mod-preview-", dir=images_dir) as staging:
-                staged_cfg = {**cfg, "mods_source_dir": staging}
-                ok, message = import_mod_image(staged_cfg, name, src)
-                if ok:
-                    (Path(staging) / "images" / message).replace(images_dir / message)
-        except OSError as exc:
-            errors.append(f"{name}: {exc}")
+        ok, message = import_mod_image(cfg, name, src)
+        if ok:
+            applied.append(name)
         else:
-            if ok:
-                applied.append(name)
-            else:
-                errors.append(f"{name}: {message}")
+            errors.append(f"{name}: {message}")
     return applied, errors
 
 
@@ -286,6 +353,9 @@ def _pending_files(mod: ModItem, overwrite: bool) -> List[ModFile]:
     """Members to write: everything when replacing, otherwise only what a half installed group misses."""
     if overwrite and mod.copy_install:
         return list(mod.install_files)
+    if mod.custom_settings.mode == "custom":
+        owned = set(owned_install_files(mod))
+        return [member for member in mod.install_files if member not in owned]
     pending = [f for f in mod.install_files if not _is_installed(f.dest)]
     return pending or list(mod.install_files)
 
@@ -305,36 +375,110 @@ def apply_mods_batch(mods: List[ModItem], overwrite: bool = False) -> List[Tuple
     return [(item.success, item.message) for item in apply_mods_batch_result(mods, overwrite).items]
 
 
+def _copy_custom_member(mod: ModItem, member: ModFile, overwrite: bool) -> Tuple[bool, str]:
+    destination = member.dest
+    workspace = None
+    retain_backup = False
+    try:
+        existing = path_identity(destination)
+        if existing is not None and not overwrite:
+            return False, TARGET_EXISTS.format(destination)
+        workspace = Path(tempfile.mkdtemp(prefix=".mod-copy-", dir=destination.parent))
+        staged, backup = workspace / "new", workspace / "previous"
+        ok, message = copy_path(member.src, staged)
+        if not ok:
+            return ok, message
+        identity = path_identity(staged)
+        if identity is None:
+            raise OSError(str(staged))
+        validate_custom_destination(mod)
+        old_receipt = dict(mod.custom_copies).get(destination.name)
+        try:
+            update_copy_receipts(mod, {destination.name: identity})
+        except (OSError, ValueError) as error:
+            return False, t("custom_mod_record_failed", name=mod.name, error=error)
+        try:
+            if path_identity(destination) != existing:
+                raise FileExistsError(TARGET_EXISTS.format(destination))
+            if existing is not None:
+                destination.rename(backup)
+            staged.rename(destination)
+        except OSError as error:
+            retain_backup = path_identity(backup) is not None
+            if retain_backup and path_identity(destination) is None:
+                try:
+                    backup.rename(destination)
+                    retain_backup = False
+                except OSError:
+                    pass
+            try:
+                update_copy_receipts(mod, {destination.name: old_receipt})
+            except (OSError, ValueError) as rollback:
+                return False, t("custom_mod_record_failed", name=mod.name, error=f"{error}\n{rollback}")
+            return False, f"{error}\n{backup}" if retain_backup else str(error)
+        return True, "OK"
+    except (OSError, RuntimeError, ValueError) as error:
+        return False, str(error)
+    finally:
+        if workspace is not None and not retain_backup:
+            remove_path(workspace)
+
+
 def apply_mods_batch_result(
     mods: List[ModItem], overwrite: bool = False, *, pending_only: bool = True,
+    installation_records: dict | None = None,
 ) -> OperationResult:
     with mod_activity("progress_installing", tuple(mod.name for mod in mods)) as results:
-        result = _apply_mods_batch_result(mods, overwrite, pending_only=pending_only)
+        result = _apply_mods_batch_result(
+            mods, overwrite, pending_only=pending_only, installation_records=installation_records,
+        )
         results.extend(result.items)
         return result
 
 
 def _apply_mods_batch_result(
     mods: List[ModItem], overwrite: bool, *, pending_only: bool,
+    installation_records: dict | None = None,
 ) -> OperationResult:
     if not mods:
         return OperationResult()
-    work = [(index, f) for index, m in enumerate(mods)
-            for f in (_pending_files(m, overwrite) if pending_only else m.install_files)]
-    linked = [(index, f) for index, f in work if not mods[index].copy_install]
-    copied = [(index, f) for index, f in work if mods[index].copy_install]
-
+    cfg = profile_config()
+    records = installation_records if installation_records is not None else load_install_records(cfg or {})
+    work = []
     per_mod: List[List[Tuple[bool, str]]] = [[] for _ in mods]
     failures: list[list[OperationFailure]] = [[] for _ in mods]
-    for items, results in (
-        (linked, _link_files([f for _index, f in linked])),
-        (copied, copy_batch([(f.src, f.dest, f.is_dir) for _index, f in copied], overwrite)),
+    for index, mod in enumerate(mods):
+        try:
+            validate_saved_mod_settings(cfg, records, mod)
+            validate_custom_destination(mod)
+        except (OSError, RuntimeError, ValueError) as error:
+            per_mod[index].append((False, str(error)))
+            code = "custom_install_failed" if mod.custom_settings.mode == "custom" else ""
+            failures[index].append(OperationFailure(mod.src, mod.dest, str(error), code))
+            continue
+        work.extend((index, member) for member in (_pending_files(mod, overwrite) if pending_only else mod.install_files))
+
+    linked = [(index, member) for index, member in work if not mods[index].copy_install]
+    copied = [(index, member) for index, member in work
+              if mods[index].copy_install and mods[index].custom_settings.mode == "automatic"]
+    custom = [(index, member) for index, member in work
+              if mods[index].copy_install and mods[index].custom_settings.mode == "custom"]
+    for items, outcomes in (
+        (linked, _link_files([member for _index, member in linked])),
+        (copied, copy_batch([(member.src, member.dest, member.is_dir) for _index, member in copied], overwrite)),
+        (custom, (_copy_custom_member(mods[index], member, overwrite) for index, member in custom)),
     ):
-        for (index, member), result in zip(items, results):
-            per_mod[index].append(result)
-            if not result[0]:
-                code = UNSUPPORTED_LINKS if result[1] == UNSUPPORTED_LINK_MESSAGE else ""
-                failures[index].append(OperationFailure(member.src, member.dest, result[1], code))
+        for (index, member), (ok, message) in zip(items, outcomes):
+            code = UNSUPPORTED_LINKS if message == UNSUPPORTED_LINK_MESSAGE else ""
+            if not ok and mods[index].custom_settings.mode == "custom":
+                if code:
+                    code = "custom_unsupported_links"
+                    message = t("custom_mod_links_unsupported")
+                else:
+                    code = "custom_install_failed"
+            per_mod[index].append((ok, message))
+            if not ok:
+                failures[index].append(OperationFailure(member.src, member.dest, message, code))
     return OperationResult(tuple(
         OperationItem(mod.name, "installed", *_fold_results(results), tuple(errors))
         for mod, results, errors in zip(mods, per_mod, failures)
@@ -346,11 +490,11 @@ OVERWRITE_MESSAGE = t('count_file_s_already_exist_in_the_game_mods_folder_names'
 def existing_targets(mods: List[ModItem]) -> List[str]:
     """Names in the game mods folder that a copy install would overwrite."""
     return [
-        f.dest.name
+        str(f.dest) if m.custom_settings.mode == "custom" else f.dest.name
         for m in mods
         if m.copy_install
         for f in m.install_files
-        if _is_installed(f.dest)
+        if _is_installed(f.dest) or m.custom_settings.mode == "custom" and is_junction(f.dest)
     ]
 
 def overwrite_message(names: List[str]) -> str:
@@ -365,23 +509,47 @@ def deactivate_mod(mod: ModItem) -> Tuple[bool, str]:
     return result.success, result.message
 
 
-def deactivate_mod_result(mod: ModItem) -> OperationItem:
+def deactivate_mod_result(mod: ModItem, *, installation_records: dict | None = None) -> OperationItem:
     with mod_activity("progress_uninstalling", (mod.name,)) as results:
-        result = _deactivate_mod_result(mod)
+        result = _deactivate_mod_result(mod, installation_records)
         results.append(result)
         return result
 
 
-def _deactivate_mod_result(mod: ModItem) -> OperationItem:
+def _deactivate_mod_result(mod: ModItem, installation_records: dict | None = None) -> OperationItem:
+    if mod.broken_link:
+        if not is_link_to(mod.dest, mod.src):
+            success, message = False, t("not_a_broken_link_left_unchanged")
+        else:
+            success, message = unlink_broken_link(mod.dest)
+        failures = () if success else (OperationFailure(mod.src, mod.dest, message),)
+        return OperationItem(mod.name, "uninstalled", success, message, failures)
+    cfg = profile_config()
+    records = installation_records if installation_records is not None else load_install_records(cfg or {})
+    try:
+        validate_saved_mod_settings(cfg, records, mod)
+        validate_custom_destination(mod)
+    except (OSError, RuntimeError, ValueError) as error:
+        return OperationItem(mod.name, "uninstalled", False, str(error),
+                             (OperationFailure(mod.src, mod.dest, str(error)),))
     remove = remove_path if mod.copy_install else unlink_path
     results = []
     failures = []
-    for member in mod.install_files:
-        if _is_installed(member.dest) or is_junction(member.dest):
-            ok, message = remove(member.dest)
-            results.append((ok, message))
-            if not ok:
-                failures.append(OperationFailure(member.src, member.dest, message))
+    cleared = {}
+    for member in owned_install_files(mod):
+        ok, message = remove(member.dest)
+        results.append((ok, message))
+        if not ok:
+            failures.append(OperationFailure(member.src, member.dest, message))
+        elif mod.copy_install and mod.custom_settings.mode == "custom":
+            cleared[member.dest.name] = None
+    if cleared:
+        try:
+            update_copy_receipts(mod, cleared)
+        except (OSError, ValueError) as error:
+            message = t("custom_mod_record_failed", name=mod.name, error=error)
+            results.append((False, message))
+            failures.append(OperationFailure(mod.src, mod.dest, message))
     if not results:
         return OperationItem(mod.name, "uninstalled", False, t('already_removed'))
     return OperationItem(mod.name, "uninstalled", *_fold_results(results), tuple(failures))
@@ -469,23 +637,25 @@ def change_mods(
     mods: List[ModItem], action: str = "toggle", overwrite: bool = False, *, pending_only: bool = True,
 ) -> OperationResult:
     cfg = profile_config()
+    records = load_install_records(cfg or {})
     if cfg is not None:
-        mods = [replace(mod, copy_install=is_copy_install(cfg)) for mod in mods]
+        mods = [replace(mod, copy_install=is_copy_install(cfg))
+                if mod.custom_settings.mode == "automatic" else mod for mod in mods]
     pending = []
     results = []
     report("progress_updating", total=len(mods))
     for mod in mods:
-        if mod.installed and action != "install":
+        uninstall = action != "install" and (mod.installed or action == "uninstall" and mod.partially_installed)
+        if uninstall:
             report("progress_uninstalling", mod.name, len(results), len(mods))
-            results.append(deactivate_mod_result(mod))
+            results.append(deactivate_mod_result(mod, installation_records=records))
         elif not mod.installed and action != "uninstall":
             pending.append(mod)
-    if pending_only:
-        if pending:
-            report("progress_installing")
-        results.extend(apply_mods_batch_result(pending, overwrite).items)
-    else:
-        results.extend(apply_mods_batch_result(pending, overwrite, pending_only=False).items)
+    if pending:
+        report("progress_installing")
+        results.extend(apply_mods_batch_result(
+            pending, overwrite, pending_only=pending_only, installation_records=records,
+        ).items)
     for state in ("installed", "uninstalled"):
         names = [item.name for item in results if item.action == state and item.success]
         if names:

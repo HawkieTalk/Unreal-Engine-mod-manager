@@ -20,6 +20,7 @@ FONT = "font"
 SHORTCUTS = "shortcuts"
 QUICK_TOOLS = "quick_tools"
 BACKGROUND_TRANSPARENCY = "gui_background_transparency_percent"
+MOD_MODE_LABELS = (t("mod_mode_standard"), t("mod_mode_directories"))
 
 INTERNAL_KEYS = frozenset({
     "active_game_profile_id",
@@ -81,6 +82,32 @@ LABEL_MEMBERS_FIELD = FieldSpec(
     "label_members", t('manual_mods'), t('check_mods_to_assign_this_label_manually_these_choices_are_retained_when'), TEXT,
 )
 
+MOD_SETTINGS_MODE_FIELD = FieldSpec(
+    "mode", t("mod_settings_mode"), t("mod_settings_mode_help"), CHOICE,
+    choices=("automatic", "custom"),
+    choice_labels=(t("automatic"), t("mod_settings_custom")),
+)
+MOD_SETTINGS_FOLDER_FIELD = FieldSpec(
+    "folder", t("mod_settings_folder"), t("mod_settings_folder_help"), PATH, browse=True,
+)
+MOD_SETTINGS_METHOD_FIELD = FieldSpec(
+    "install_mode", t("install_method"), t("mod_settings_method_help"), CHOICE,
+    choices=("link", "copy"), choice_labels=(t("mod_settings_link"), t("mod_settings_copy")),
+)
+MOD_SETTINGS_DISPLAY_NAME_FIELD = FieldSpec(
+    "display_name", t("mod_settings_display_name"), t("mod_settings_display_name_help"), TEXT,
+)
+
+ARCHIVE_IMPORT_KIND_FIELD = FieldSpec(
+    "archive_import_kind", t("archive_import_kind"), t("archive_import_kind_help"), CHOICE,
+    choices=("regular", "custom"), choice_labels=(t("archive_import_regular"), t("archive_import_custom")),
+)
+ARCHIVE_CUSTOM_MOD_MODE_FIELD = FieldSpec(
+    "archive_custom_mod_mode", t("archive_custom_mod_mode"), t("archive_custom_mod_mode_help"), CHOICE,
+    choices=MOD_MODES, choice_labels=MOD_MODE_LABELS,
+)
+
+
 MODS_FIELDS = (
     FieldSpec(
         key="mod_mode",
@@ -88,7 +115,7 @@ MODS_FIELDS = (
         tooltip=t("mod_mode_help"),
         kind=CHOICE,
         choices=MOD_MODES,
-        choice_labels=(t("mod_mode_standard"), t("mod_mode_directories")),
+        choice_labels=MOD_MODE_LABELS,
     ),
     FieldSpec(
         key="mod_icon_path",
@@ -298,6 +325,18 @@ IMPORT_FIELDS = (
         label=t('preserve_archive_folder_structure'),
         tooltip=t('keep_paths_inside_the_archive_separate_mode_creates_a_folder_for_each_mo'),
         kind=FLAG,
+    ),
+    FieldSpec(
+        key="custom_archive_import",
+        label=t("custom_archive_import"),
+        tooltip=t("custom_archive_import_help"),
+        kind=FLAG,
+    ),
+    FieldSpec(
+        key="custom_mod_extensions",
+        label=t("custom_mod_extensions"),
+        tooltip=t("custom_mod_extensions_help"),
+        kind=TEXT,
     ),
     FieldSpec(
         key="import_ignore_extensions",

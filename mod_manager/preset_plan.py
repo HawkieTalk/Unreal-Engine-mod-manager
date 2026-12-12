@@ -2,11 +2,14 @@ from __future__ import annotations
 
 from .i18n import t
 
-from dataclasses import dataclass, replace
+from copy import deepcopy
+from dataclasses import dataclass, field, replace
 
+from .link_recovery import PROFILE_KEYS
 from .models import ModItem, OperationItem, OperationResult
 from .mods import change_mods, discover_mods
 from .storage import load_presets, mark_preset_managed
+from .storage_policy import profile_config
 from .progress import preset_activity
 
 
@@ -23,6 +26,7 @@ class PresetPlan:
     profile: tuple
     definitions: tuple
     changes: tuple[PresetChange, ...]
+    config: dict = field(default_factory=dict, compare=False, repr=False)
 
 
 def plan_presets(cfg: dict, names: list[str]) -> PresetPlan:
@@ -50,17 +54,22 @@ def plan_presets(cfg: dict, names: list[str]) -> PresetPlan:
                 action = "install"
                 simulated.add(name)
             changes.append(PresetChange(preset, name, action, replace(mod, installed=installed) if mod else None))
-    return PresetPlan(tuple(cfg.get(key) for key in ("active_game_profile_id", "mods_source_dir", "game_mods_dir", "install_mode")),
-                      tuple((name, tuple(definitions[name]) if name in definitions else None) for name in names), tuple(changes))
+    return PresetPlan(
+        tuple(cfg.get(key) for key in PROFILE_KEYS),
+        tuple((name, tuple(definitions[name]) if name in definitions else None) for name in names),
+        tuple(changes),
+        deepcopy(cfg),
+    )
 
 
-def validate_preset_plan(plan: PresetPlan) -> None:
-    current = load_presets()
-    if any((tuple(current[name]) if name in current else None) != members for name, members in plan.definitions):
+def validate_preset_plan(plan: PresetPlan, cfg: dict | None = None) -> None:
+    config = cfg if cfg is not None else profile_config() or plan.config
+    if plan.config and plan_presets(config, [name for name, _members in plan.definitions]) != plan:
         raise ValueError(t("preset_changed"))
 
 
 def execute_preset_plan(plan: PresetPlan, overwrite: bool = False) -> OperationResult:
+    validate_preset_plan(plan)
     results = []
     for preset, members in plan.definitions:
         changes = [change for change in plan.changes if change.preset == preset]

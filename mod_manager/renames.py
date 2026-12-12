@@ -7,12 +7,16 @@ from pathlib import Path
 from uuid import uuid4
 
 from . import storage
+from .custom_mod_settings import (
+    CUSTOM_INSTALL_KEY, imported_mod_key, mod_settings_identity, owned_install_files, remap_custom_import,
+    validate_custom_destination,
+)
 from .i18n import t
 from .import_registry import _registry_path, _source_key
 from .links import mklink, unlink_path
 from .models import ModItem
 from .mod_modes import RESERVED_MOD_DIRECTORIES
-from .mods import IMAGE_EXTENSIONS, _mod_file, discover_mods
+from .mods import MOD_PREVIEW_EXTENSIONS, _mod_file, discover_mods
 from .platform_utils import is_junction
 from .storage_policy import storage_policy
 
@@ -77,13 +81,41 @@ def _renamed_source(path: Path, moves):
     return path
 
 
-def _rename_records(data: dict, names: dict[str, str]):
+def _rename_records(data: dict, cfg: dict, pairs):
     result = deepcopy(data)
-    for old, new in names.items():
-        if old != new and old in result:
-            if new in result:
-                raise FileExistsError(t("rename_conflict", path=new))
-            result[new] = result.pop(old)
+    for old, new in pairs:
+        if old.name not in result:
+            continue
+        if old.name != new.name:
+            if new.name in result:
+                raise FileExistsError(t("rename_conflict", path=new.name))
+            result[new.name] = result.pop(old.name)
+        record = result[new.name]
+        entries = record.get(CUSTOM_INSTALL_KEY) if isinstance(record, dict) else None
+        if not isinstance(entries, dict):
+            continue
+        identity = old.custom_install_key or mod_settings_identity(cfg, old.src)
+        entry = entries.pop(identity, None)
+        if old.name != new.name and entries:
+            result[old.name] = {CUSTOM_INSTALL_KEY: entries}
+            entries = record[CUSTOM_INSTALL_KEY] = {}
+        if isinstance(entry, dict):
+            remap_custom_import(entry, {source.src.name: target.src.name
+                                       for source, target in zip(old.install_files, new.install_files)})
+            copies = entry.pop("copies", {})
+            if isinstance(copies, dict) and copies:
+                owned = set(owned_install_files(old))
+                moved = {target.dest.name: copies[source.dest.name]
+                         for source, target in zip(old.install_files, new.install_files)
+                         if source in owned and source.dest.name in copies}
+                if moved:
+                    entry["copies"] = moved
+            identity = mod_settings_identity(cfg, new.src)
+            if old.custom_mod_mode:
+                identity = imported_mod_key(cfg, identity)
+            entries[identity] = entry
+        if not entries:
+            record.pop(CUSTOM_INSTALL_KEY)
     return result
 
 
@@ -105,13 +137,17 @@ def _metadata_changes(affected):
     for cfg, pairs in affected:
         names = {old.name: new.name for old, new in pairs if old.name != new.name}
         with storage_policy(config=cfg):
-            for base, transform in ((storage.LABELS_PATH, _rename_records), (storage.PRESETS_PATH, _rename_presets)):
+            transforms = (
+                (storage.LABELS_PATH, lambda data: _rename_records(data, cfg, pairs)),
+                (storage.PRESETS_PATH, lambda data: _rename_presets(data, names)),
+            )
+            for base, transform in transforms:
                 path, profile, _raw = storage._active_profile_context(base)
                 data = changes.get(path, storage._load_profile_json(base, {}))
-                changes[path] = transform(data, names)
+                changes[path] = transform(data)
                 if storage._is_first_profile(profile, cfg) and base.exists():
                     legacy = changes.get(base, storage.load_json(base, {}))
-                    changes[base] = transform(legacy, names)
+                    changes[base] = transform(legacy)
             scope = storage._favorite_scope(cfg)
             favorite_map = favorites.get(storage.FAVORITES_KEY, {})
             if scope in favorite_map:
@@ -172,22 +208,30 @@ def _prepare(cfg, mod, name, identifier):
             records = storage.load_mod_records()
             pairs = []
             for old_mod in discover_mods(pinned):
-                members = []
-                for member in old_mod.install_files:
-                    source = _renamed_source(member.src.absolute(), moves)
-                    members.append(_mod_file(source, member.is_dir, Path(pinned.get("game_mods_dir") or ""), pinned.get("link_prefix") or ""))
-                if all(str(old.src.absolute()) == str(new.src) for old, new in zip(old_mod.install_files, members)):
+                sources = [_renamed_source(member.src.absolute(), moves) for member in old_mod.install_files]
+                if all(str(old.src.absolute()) == str(new) for old, new in zip(old_mod.install_files, sources)):
                     continue
+                custom = old_mod.custom_settings.mode == "custom"
+                if custom:
+                    validate_custom_destination(old_mod)
+                directory = old_mod.dest.parent
+                members = [_mod_file(source, member.is_dir, directory, pinned.get("link_prefix") or "")
+                           for source, member in zip(sources, old_mod.install_files)]
                 new_mod = replace(old_mod, name=members[0].src.name, src=members[0].src, dest=members[0].dest,
                                   files=tuple(members) if old_mod.files else ())
                 pairs.append((old_mod, new_mod))
+                owned = set(owned_install_files(old_mod)) if custom else set()
                 for old, new in zip(old_mod.install_files, members):
-                    if not pinned.get("game_mods_dir") or not _exists(old.dest):
+                    if custom:
+                        if old not in owned:
+                            continue
+                    elif not pinned.get("game_mods_dir") or not _exists(old.dest):
                         continue
-                    game = Path(pinned["game_mods_dir"]).expanduser().resolve()
-                    if game == root or game.is_relative_to(root) or root.is_relative_to(game):
+                    game = directory.resolve()
+                    if game.is_relative_to(root) or root.is_relative_to(game):
                         raise ValueError(t("rename_invalid"))
-                    _assert_destination(old.dest, old.src, pinned, records, old_mod.name)
+                    if not custom:
+                        _assert_destination(old.dest, old.src, pinned, records, old_mod.name)
                     if _exists(new.dest) and _key(old.dest) != _key(new.dest):
                         raise FileExistsError(t("rename_conflict", path=str(new.dest)))
                     key = _key(old.dest)
@@ -204,7 +248,7 @@ def _prepare(cfg, mod, name, identifier):
     artwork = {}
     for _pinned, pairs in affected:
         for old_mod, new_mod in pairs:
-            for extension in IMAGE_EXTENSIONS:
+            for extension in MOD_PREVIEW_EXTENSIONS:
                 old = root / "images" / (old_mod.name + extension)
                 new = old.with_name(new_mod.name + extension)
                 if old_mod.name == new_mod.name or not _exists(old):

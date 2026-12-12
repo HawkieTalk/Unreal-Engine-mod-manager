@@ -7,12 +7,14 @@ from unittest.mock import patch
 
 from tests.cli_support import CliEnvironment
 from mod_manager import storage
+from mod_manager.artwork import ARTWORK_SUFFIX, read_artwork
 from mod_manager.import_registry import directory_mods, register_directory_mod
 from mod_manager.labels import LabelDefinition, LabelState
-from mod_manager.mods import discover_mods
+from mod_manager.mods import discover_mods, import_mod_image, mod_image_path
+from mod_manager.renames import rename_mod
 from mod_manager.storage_policy import storage_policy
 from mod_manager.trash import (
-    TRASH_DIRECTORY, delete_entry, list_entries, purge_entries, restore_entry, trash_mod,
+    TRASH_DIRECTORY, delete_entry, list_entries, preview_path, purge_entries, restore_entry, trash_mod,
 )
 
 
@@ -62,6 +64,23 @@ class TrashTests(CliEnvironment, unittest.TestCase):
             self.assertEqual(storage.load_favorites(self.cfg), {"sample.pak"})
             self.assertEqual(storage.load_presets()["core"], ["sample.pak"])
             self.assertEqual(list_entries(self.cfg), [])
+
+    def test_private_preview_survives_rename_trash_and_restore_under_a_new_name(self):
+        self.add_mods("sample.pak")
+        ok, message = import_mod_image(self.cfg, "sample.pak", b"private preview")
+        self.assertTrue(ok, message)
+        renamed = rename_mod(self.cfg, self.mods()[0], "renamed.pak").new_name
+        art = mod_image_path(self.cfg, renamed)
+        self.assertEqual(art.name, renamed + ARTWORK_SUFFIX)
+        self.assertEqual(read_artwork(art), b"private preview")
+        trash_mod(self.cfg, self.mods()[0], self.now)
+        self.assertFalse(art.exists())
+        entry, = list_entries(self.cfg)
+        self.assertEqual(read_artwork(preview_path(entry, self.cfg)), b"private preview")
+        restore_entry(self.cfg, entry, "restored.pak")
+        restored = mod_image_path(self.cfg, "restored.pak")
+        self.assertEqual(restored.name, "restored.pak" + ARTWORK_SUFFIX)
+        self.assertEqual(read_artwork(restored), b"private preview")
 
     def test_group_move_failure_rolls_back_every_member(self):
         self.cfg["mod_group_extensions"] = ".pak,.utoc"

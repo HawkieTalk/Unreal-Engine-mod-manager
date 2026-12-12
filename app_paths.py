@@ -8,7 +8,7 @@ from mod_manager.keyboard import default_bindings
 from pathlib import Path
 
 APP_NAME = "Mod Manager"
-APP_VERSION = "1.2.47"
+APP_VERSION = "1.2.50"
 INSTALL_MARKER = "mod-manager.machine"
 
 
@@ -65,6 +65,8 @@ DEFAULT_CONFIG = {
     "quick_tools": [],
     "archive_import_mode": "together",
     "archive_preserve_structure": False,
+    "custom_archive_import": False,
+    "custom_mod_extensions": "",
     "import_ignore_extensions": "",
     "page_size": 10,
     "max_mod_name_len": 28,

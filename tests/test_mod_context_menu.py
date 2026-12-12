@@ -9,6 +9,7 @@ from PySide6 import QtCore, QtGui, QtTest, QtWidgets
 from mod_manager import storage
 from mod_manager.models import ModItem
 from mod_manager.mods import mod_image_path
+from mod_manager.ui.image_io import read_preview_image
 from mod_manager.ui.theme import tokens
 from tests.window_fixture import WindowTestCase
 
@@ -385,7 +386,7 @@ class ModContextMenuOperationTests(ModContextMenuCase):
         self.assertEqual(confirm.call_args.args[2], 2)
         self.assertTrue(confirm.call_args.kwargs["clipboard"])
         for mod in self.mods:
-            preview = QtGui.QImage(str(mod_image_path(self.window.cfg, mod.name)))
+            preview = read_preview_image(mod_image_path(self.window.cfg, mod.name))
             self.assertEqual(preview.pixelColor(20, 10), QtGui.QColor(QtCore.Qt.red))
         self.assertEqual(path.read_bytes(), original)
 
@@ -406,6 +407,6 @@ class ModContextMenuOperationTests(ModContextMenuCase):
             self.select_mod_rows(0)
             self.trigger(1, "set_image")
         self.assertIsNone(mod_image_path(self.window.cfg, "combat.pak"))
-        preview = QtGui.QImage(str(mod_image_path(self.window.cfg, "ui.pak")))
+        preview = read_preview_image(mod_image_path(self.window.cfg, "ui.pak"))
         self.assertEqual(preview.pixelColor(20, 10), QtGui.QColor(QtCore.Qt.blue))
         self.assertTrue(path.exists())

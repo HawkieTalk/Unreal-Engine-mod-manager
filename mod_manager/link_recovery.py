@@ -57,6 +57,8 @@ def copy_retry_mods(result: OperationResult) -> list[ModItem]:
         if item.action != "installed" or item.success:
             continue
         for failure in item.failures:
+            if failure.code.startswith("custom_"):
+                continue
             members.setdefault(item.name, {})[failure.dest] = ModFile(
                 failure.src, failure.dest, failure.src.is_dir(),
             )

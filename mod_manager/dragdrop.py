@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import ctypes
 import ctypes.wintypes
+import io
 import queue
 import tempfile
 from pathlib import Path
@@ -10,6 +11,7 @@ from typing import Callable, List
 from .platform_utils import is_windows
 from .log import logger
 from .archive_backend import ArchiveError, safe_relative_path
+from .artwork import write_temporary_artwork
 
 _POLL_MS = 50
 
@@ -335,11 +337,15 @@ def read_clipboard_paths() -> List[Path]:
         return []
 
 
+def stage_clipboard_image(data: bytes) -> Path:
+    return write_temporary_artwork(data, prefix="mods_clip_")
+
+
 def read_clipboard_image() -> Path | None:
     """Read raw image data from Windows clipboard (browser Copy Image).
 
     Tries the named 'PNG' format first (Chrome/Edge, lossless), then falls
-    back to CF_DIB via Pillow.  Returns a temp .png Path, or None.
+    back to CF_DIB via Pillow. Returns temporary artwork, or None.
     """
     if not is_windows():
         return None
@@ -366,7 +372,7 @@ def read_clipboard_image() -> Path | None:
         cf_png = user32.RegisterClipboardFormatW("PNG")
 
         # Prefer named PNG format (Chrome/Edge puts full PNG bytes here)
-        for fmt, suffix in [(cf_png, ".png"), (CF_DIB, ".bmp")]:
+        for fmt in (cf_png, CF_DIB):
             if not user32.IsClipboardFormatAvailable(fmt):
                 continue
             if not user32.OpenClipboard(None):
@@ -382,33 +388,33 @@ def read_clipboard_image() -> Path | None:
                 continue
 
             if fmt == cf_png:
-                tmp = Path(tempfile.mktemp(suffix=".png", prefix="mods_clip_"))
-                tmp.write_bytes(data)
-                return tmp
+                return stage_clipboard_image(data)
 
             # CF_DIB: raw DIB bytes → convert via Pillow
             try:
-                import io
                 from PIL import Image
-                img = Image.open(io.BytesIO(data))
-                tmp = Path(tempfile.mktemp(suffix=".png", prefix="mods_clip_"))
-                img.save(str(tmp), format="PNG")
-                return tmp
+                with Image.open(io.BytesIO(data)) as img:
+                    encoded = io.BytesIO()
+                    img.save(encoded, format="PNG")
             except Exception:
-                pass
+                continue
+            return stage_clipboard_image(encoded.getvalue())
 
         # Last resort: Pillow ImageGrab handles CF_DIB / CF_BITMAP natively
         try:
             from PIL import ImageGrab
             img = ImageGrab.grabclipboard()
             if img is not None and not isinstance(img, list):
-                tmp = Path(tempfile.mktemp(suffix=".png", prefix="mods_clip_"))
-                img.save(str(tmp), format="PNG")
-                return tmp
+                with img:
+                    encoded = io.BytesIO()
+                    img.save(encoded, format="PNG")
+            else:
+                return None
         except Exception:
-            pass
-
-        return None
+            return None
+        return stage_clipboard_image(encoded.getvalue())
+    except OSError:
+        raise
     except Exception as exc:
         logger.error("clipboard: read_clipboard_image failed: %s", exc)
         return None

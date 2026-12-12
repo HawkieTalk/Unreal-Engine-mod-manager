@@ -6,6 +6,7 @@ from dataclasses import dataclass
 
 from PySide6 import QtCore, QtGui
 
+from .image_io import image_reader
 from .theme import tokens
 
 
@@ -25,14 +26,13 @@ def decode_image(cfg, key: ImageKey, path_for) -> QtGui.QImage:
     path = path_for(cfg, key.name)
     if path is None:
         return QtGui.QImage()
-    reader = QtGui.QImageReader(str(path))
-    reader.setAutoTransform(True)
     target = QtCore.QSize(key.width, key.height)
-    source = reader.size()
     aspect = QtCore.Qt.KeepAspectRatioByExpanding if key.cover else QtCore.Qt.KeepAspectRatio
-    if source.isValid():
-        reader.setScaledSize(source.scaled(target, aspect))
-    image = reader.read()
+    with image_reader(path) as reader:
+        source = reader.size()
+        if source.isValid():
+            reader.setScaledSize(source.scaled(target, aspect))
+        image = reader.read()
     if image.isNull():
         return image
     image = image.scaled(target, aspect, QtCore.Qt.SmoothTransformation)

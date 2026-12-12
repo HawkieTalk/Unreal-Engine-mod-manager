@@ -5,6 +5,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
+from mod_manager.artwork import ARTWORK_SUFFIX, read_artwork
 from mod_manager.models import ModItem
 from mod_manager.mods import (
     discover_mods,
@@ -145,7 +146,29 @@ class DiscoverModsTests(unittest.TestCase):
         self.assertIsNotNone(first_path)
         self.assertIsNotNone(second_path)
         self.assertNotEqual(first_path, second_path)
+        self.assertEqual(first_path.suffix, ARTWORK_SUFFIX)
+        self.assertEqual(read_artwork(first_path), image.read_bytes())
+        self.assertEqual(read_artwork(second_path), image.read_bytes())
         self.assertNotIn("preview", {p.name for p in (self.src / "images").iterdir()})
+
+    def test_private_preview_replaces_display_of_legacy_copy_and_survives_a_failed_write(self):
+        cfg = self._cfg()
+        name = "weapon.pak"
+        legacy = self.src / "images" / f"{name}.png"
+        legacy.parent.mkdir()
+        legacy.write_bytes(b"legacy preview")
+        self.assertEqual(mod_image_path(cfg, name), legacy)
+        ok, message = import_mod_image(cfg, name, b"new preview")
+        self.assertTrue(ok, message)
+        private = mod_image_path(cfg, name)
+        self.assertEqual(private, legacy.with_suffix(ARTWORK_SUFFIX))
+        with patch("mod_manager.artwork.os.replace", side_effect=PermissionError("locked")):
+            ok, message = import_mod_image(cfg, name, b"replacement preview")
+        self.assertFalse(ok)
+        self.assertIn("locked", message)
+        self.assertEqual(read_artwork(private), b"new preview")
+        self.assertEqual(legacy.read_bytes(), b"legacy preview")
+        self.assertEqual(set(legacy.parent.iterdir()), {legacy, private})
 
     def test_is_mod_file_respects_folder_inclusion(self):
         folder = self.src / "FolderMod"
