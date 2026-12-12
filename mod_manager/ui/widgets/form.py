@@ -35,7 +35,7 @@ def read_field(widget: QtWidgets.QWidget):
         return widget.values()
     if isinstance(widget, QtWidgets.QCheckBox):
         return widget.isChecked()
-    if isinstance(widget, QtWidgets.QSpinBox):
+    if isinstance(widget, (QtWidgets.QSpinBox, DurationSpinBox)):
         return str(widget.value())
     if isinstance(widget, QtWidgets.QComboBox):
         return widget.currentData() if widget.property("usesChoiceData") else widget.currentText()
@@ -47,7 +47,7 @@ def write_field(widget: QtWidgets.QWidget, value) -> None:
         widget.set_values(value)
     elif isinstance(widget, QtWidgets.QCheckBox):
         widget.setChecked(bool(value))
-    elif isinstance(widget, QtWidgets.QSpinBox):
+    elif isinstance(widget, (QtWidgets.QSpinBox, DurationSpinBox)):
         widget.setValue(int(value))
     elif isinstance(widget, QtWidgets.QComboBox):
         if widget.property("usesChoiceData"):
@@ -88,9 +88,12 @@ def build_field(spec: FieldSpec, value, parent=None) -> QtWidgets.QWidget:
             widget.addItem(str(value))
         widget.setCurrentText(str(value or ""))
     elif spec.uses_spin_box:
-        widget = DurationSpinBox(parent) if spec.duration else QtWidgets.QSpinBox(parent)
-        widget.setRange(spec.minimum, spec.maximum)
-        if spec.suffix:
+        if spec.duration:
+            widget = DurationSpinBox(spec.minimum, parent)
+            widget.setMinimumWidth(tokens.FORM_SHORT_FIELD_WIDTH)
+        else:
+            widget = QtWidgets.QSpinBox(parent)
+            widget.setRange(spec.minimum, spec.maximum)
             widget.setSuffix(spec.suffix)
         widget.setValue(int(value))
         return fixed_size_policy(widget)

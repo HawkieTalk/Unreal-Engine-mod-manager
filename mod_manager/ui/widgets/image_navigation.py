@@ -43,6 +43,13 @@ class ImageCursor:
         self.index = (self.index + step) % len(self.available)
         return True
 
+    def select(self, path) -> bool:
+        if path == self.path or path not in self.available:
+            return False
+        self.step = 1
+        self.index = self.available.index(path)
+        return True
+
     def pixmap(self, request) -> QtGui.QPixmap | None:
         if not self.paths:
             return request(None)

@@ -54,6 +54,10 @@ class FieldSpec:
 
     @property
     def range_text(self) -> str:
+        if self.maximum is None:
+            return t("at_least_value0", value0=self.minimum)
+        if self.minimum is None:
+            return t("at_most_value0", value0=self.maximum)
         return f"between {self.minimum} and {self.maximum}"
 
     @property
@@ -288,7 +292,7 @@ APPEARANCE_FIELDS = (
 
 MOD_IMAGE_INTERVAL_FIELD = FieldSpec(
     MOD_IMAGE_INTERVAL, t("mod_image_interval"), t("mod_image_interval_help"),
-    INT, minimum=1, maximum=SECONDS_PER_MINUTE, duration=True,
+    INT, minimum=1, duration=True,
 )
 
 MODS_VIEW_FIELDS = (
@@ -395,10 +399,13 @@ def label_for(key: str) -> str:
 
 def parse_int(spec: FieldSpec, value) -> int:
     try:
-        number = int(str(value).strip().rstrip("%"))
+        text = str(value).strip()
+        number = int(text if spec.duration else text.rstrip("%"))
     except (TypeError, ValueError):
         raise ValueError(t('value0_must_be_a_whole_number', value0=f'{spec.label}')) from None
-    if spec.minimum is not None and spec.maximum is not None and not spec.minimum <= number <= spec.maximum:
+    below_minimum = spec.minimum is not None and number < spec.minimum
+    above_maximum = spec.maximum is not None and number > spec.maximum
+    if below_minimum or above_maximum:
         raise ValueError(t('value0_must_be_value1', value0=f'{spec.label}', value1=f'{spec.range_text}'))
     return number
 

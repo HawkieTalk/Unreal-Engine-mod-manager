@@ -8,9 +8,13 @@ from unittest.mock import patch
 
 from PySide6 import QtCore, QtGui, QtTest, QtWidgets
 
+from mod_manager.i18n import t
+from mod_manager.settings_schema import MOD_IMAGE_INTERVAL
+from mod_manager.ui.controllers.detail_carousel_controller import NANOSECONDS_PER_MILLISECOND
 from mod_manager.ui.theme import tokens
 from mod_manager.ui.theme.colors import build_palette
 from mod_manager.ui.theme.stylesheet import build_stylesheet
+from mod_manager.ui.widgets.detail_thumbnail_gallery import DetailThumbnailButton
 from mod_manager.ui.widgets.detail_view import DetailImageLabel, DetailPanel
 from mod_manager.ui.widgets.image_navigation import arrow_rects
 from tests.gui_background import DeferredRunner
@@ -222,7 +226,19 @@ class DetailPreviewWindowTests(WindowTestCase):
 class LibraryCarouselTests(WindowTestCase):
     config_overrides = {"mod_view_mode": "list", "gui_animations_enabled": False}
 
-    def show_gallery(self, colors: tuple[str | None, ...]):
+    def setUp(self) -> None:
+        super().setUp()
+        self.now_ns = 0
+        self.enterContext(patch(
+            "mod_manager.ui.controllers.detail_carousel_controller.monotonic_ns",
+            side_effect=lambda: self.now_ns,
+        ))
+
+    def elapse(self, milliseconds: int) -> None:
+        self.now_ns += milliseconds * NANOSECONDS_PER_MILLISECOND
+        self.window.detail_carousel.timer.timeout.emit()
+
+    def show_gallery(self, colors: tuple[str | None, ...], image_size: tuple[int, int] = (48, 48)):
         directory = tempfile.TemporaryDirectory()
         self.addCleanup(directory.cleanup)
         paths = []
@@ -231,7 +247,7 @@ class LibraryCarouselTests(WindowTestCase):
             if color is None:
                 path.write_bytes(b"unreadable image")
             else:
-                pixmap = QtGui.QPixmap(48, 48)
+                pixmap = QtGui.QPixmap(*image_size)
                 pixmap.fill(QtGui.QColor(color))
                 self.assertTrue(pixmap.save(str(path)))
             paths.append(path)
@@ -249,6 +265,66 @@ class LibraryCarouselTests(WindowTestCase):
         self.assertFalse(image.pixmap().isNull())
         self.assertEqual(image.pixmap().toImage().pixelColor(0, 0), QtGui.QColor(color))
 
+    def thumbnail_buttons(self) -> list[DetailThumbnailButton]:
+        buttons = self.window.detail_frame.findChildren(DetailThumbnailButton)
+        return sorted((button for button in buttons if button.isVisible()), key=lambda button: (button.y(), button.x()))
+
+    def test_thumbnail_rows_fill_only_spare_height(self):
+        image = self.show_gallery(('red',) * 16, image_size=(480, 180))
+        panel = self.window.detail_scroll
+        original_size = image.pixmap().size()
+        minimum_height = panel.height() - (panel.image_target_size(image).height() - image.height())
+        row_height = tokens.DETAIL_THUMBNAIL_HEIGHT + panel.layout.spacing()
+        for rows, spare in ((2, row_height * 3), (1, row_height + 2), (0, row_height - 2), (2, row_height * 2 + 2)):
+            with self.subTest(rows=rows):
+                panel.setFixedHeight(minimum_height + spare)
+                settle(self.qt_app)
+                buttons = self.thumbnail_buttons()
+                self.assertEqual(len({button.y() for button in buttons}), rows)
+                self.assertEqual(image.pixmap().size(), original_size)
+                self.assertEqual(panel.verticalScrollBar().maximum(), 0)
+                if buttons:
+                    top = buttons[0].mapTo(panel.viewport(), QtCore.QPoint()).y()
+                    self.assertGreaterEqual(top, image.mapTo(panel.viewport(), QtCore.QPoint(0, image.height())).y())
+
+    def test_thumbnails_skip_invalid_images_and_track_manual_and_automatic_navigation(self):
+        image = self.show_gallery(('red', None, 'blue'))
+        cover, blue = self.thumbnail_buttons()
+        self.assertTrue(cover.isChecked())
+        self.assertFalse(blue.isChecked())
+        self.assertEqual(blue.accessibleName(), t('show_mod_image_number', number=3))
+        blue.setFocus()
+        QtTest.QTest.keyClick(blue, QtCore.Qt.Key_Space)
+        self.assert_frame(image, 'blue')
+        self.assertTrue(blue.isChecked())
+        self.assertFalse(cover.isChecked())
+        self.elapse(3000)
+        QtTest.QTest.mouseClick(blue, QtCore.Qt.LeftButton)
+        self.elapse(2000)
+        self.assert_frame(image, 'blue')
+        self.elapse(3000)
+        self.assert_frame(image, 'red')
+        self.assertTrue(cover.isChecked())
+        panel = self.window.detail_scroll
+        panel.hide()
+        panel.show()
+        settle(self.qt_app)
+        self.assertEqual(self.thumbnail_buttons(), [cover, blue])
+
+    def test_thumbnail_overflow_keeps_the_current_frame_visible(self):
+        colors = ('red',) * 19 + ('blue',)
+        image = self.show_gallery(colors, image_size=(480, 180))
+        initial = self.thumbnail_buttons()
+        self.assertGreater(len(initial), 1)
+        self.assertLess(len(initial), len(colors))
+        QtTest.QTest.keyClick(image, QtCore.Qt.Key_Left)
+        settle(self.qt_app)
+        self.assert_frame(image, 'blue')
+        last_page = self.thumbnail_buttons()
+        self.assertEqual(len(last_page), len(initial))
+        self.assertEqual(last_page[-1].accessibleName(), t('show_mod_image_number', number=len(colors)))
+        self.assertTrue(last_page[-1].isChecked())
+
     def test_detail_plays_visible_gallery_and_skips_an_unreadable_frame(self):
         image = self.show_gallery(("red", None, "blue"))
         timer = self.window.detail_carousel.timer
@@ -265,7 +341,7 @@ class LibraryCarouselTests(WindowTestCase):
         self.assert_frame(image, "blue")
         self.assertTrue(timer.isActive())
 
-        timer.timeout.emit()
+        self.elapse(5000)
         self.assert_frame(image, "red")
         self.window.detail_scroll.hide()
         self.assertFalse(timer.isActive())
@@ -274,6 +350,28 @@ class LibraryCarouselTests(WindowTestCase):
         self.window.detail_scroll.show()
         settle(self.qt_app)
         self.assertTrue(timer.isActive())
+
+    def test_long_interval_advances_only_after_the_full_duration(self):
+        seconds = 3_000_000
+        self.window.cfg[MOD_IMAGE_INTERVAL] = seconds
+        image = self.show_gallery(("red", "blue"))
+        timer = self.window.detail_carousel.timer
+        self.assertTrue(timer.isActive())
+        first_chunk = timer.interval()
+        self.assertEqual(first_chunk, 2**31 - 1)
+
+        self.elapse(first_chunk)
+        self.assert_frame(image, "red")
+        self.assertTrue(timer.isActive())
+        self.assertEqual(timer.interval(), seconds * 1000 - first_chunk)
+
+        self.elapse(timer.interval() - 1)
+        self.assert_frame(image, "red")
+        self.assertEqual(timer.interval(), 1)
+        self.elapse(1)
+        self.assert_frame(image, "blue")
+        self.assertTrue(timer.isActive())
+        self.assertEqual(timer.interval(), first_chunk)
 
     def test_tile_navigation_keeps_selection_and_details_frame(self):
         self.show_gallery(("red", "blue"))

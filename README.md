@@ -194,8 +194,9 @@ The path is relative to each mod folder; absolute paths and `..` are not allowed
 A manually assigned preview takes priority. Missing or unreadable internal images use the usual placeholder and never prevent mod operations.
 Leave the path empty to disable internal icons. After replacing an internal image outside the app, use Refresh to reload artwork.
 In the details panel, previews automatically fit the space below the mod information, including enlarging small images, while preserving their proportions and showing the whole image.
+When space is available below the main preview, Details shows up to two rows of thumbnails. Select a thumbnail to show its image.
 Hover over an image in **Details** or on a Library tile to see the navigation arrows when the mod has several images. From the keyboard, focus the Details preview and press **Left** or **Right**, or focus a tile and press **Ctrl+Left** or **Ctrl+Right**.
-**Details** changes images every 5 seconds by default. Set **Image rotation interval** in **Settings → Mods view** to any whole number of seconds from 1 second to 1 minute. Use the arrows on Library tiles to browse manually.
+**Details** changes images every 5 seconds by default. In **Settings → Mods view**, set **Image rotation interval** to a whole number of seconds of at least 1, or enter whole minutes such as `2 min`. Use the arrows on Library tiles to browse manually.
 The archive manager accepts one preview per mod during import. Add more in the Library after importing.
 
 </details>

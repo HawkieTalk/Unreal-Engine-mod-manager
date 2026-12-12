@@ -29,14 +29,14 @@ class ImageIntervalFieldTest(unittest.TestCase):
         self.field = build_field(schema.MOD_IMAGE_INTERVAL_FIELD, schema.mod_image_interval_seconds({}))
         self.addCleanup(dispose, self.field)
 
-    def test_image_interval_arrows_repeat_one_second_at_a_time_and_stop_at_the_bounds(self):
+    def test_image_interval_arrows_repeat_past_one_minute_and_stop_at_one_second(self):
         field = self.field
         self.assertEqual(field.text(), "5 s")
         field.show()
         self.qt_app.processEvents()
-        for start, sub_control, first, bound in (
-            (58, QtWidgets.QStyle.SubControl.SC_SpinBoxUp, 59, "1 min"),
-            (3, QtWidgets.QStyle.SubControl.SC_SpinBoxDown, 2, "1 s"),
+        for start, sub_control, first, repeated_text, next_text in (
+            (58, QtWidgets.QStyle.SubControl.SC_SpinBoxUp, 59, "1 min", "61 s"),
+            (3, QtWidgets.QStyle.SubControl.SC_SpinBoxDown, 2, "1 s", "1 s"),
         ):
             with self.subTest(start=start):
                 field.setValue(start)
@@ -50,15 +50,21 @@ class ImageIntervalFieldTest(unittest.TestCase):
                     self.assertEqual(field.value(), first)
                     repeated = QtTest.QSignalSpy(field.valueChanged)
                     self.assertTrue(repeated.wait(1500))
-                    self.assertEqual(field.text(), bound)
+                    self.assertEqual(field.text(), repeated_text)
                 finally:
                     QtTest.QTest.mouseRelease(field, QtCore.Qt.MouseButton.LeftButton, pos=arrow)
                 QtTest.QTest.mouseClick(field, QtCore.Qt.MouseButton.LeftButton, pos=arrow)
-                self.assertEqual(field.text(), bound)
+                self.assertEqual(field.text(), next_text)
 
-    def test_image_interval_accepts_seconds_or_the_displayed_minute(self):
+    def test_image_interval_accepts_seconds_or_whole_minutes(self):
         field = self.field
-        for value, seconds, rendered in (("59", 59, "59 s"), ("1 min", 60, "1 min"), ("60", 60, "1 min")):
+        for value, seconds, rendered in (
+            ("59", 59, "59 s"),
+            ("1 min", 60, "1 min"),
+            ("60", 60, "1 min"),
+            ("61 s", 61, "61 s"),
+            ("2 min", 120, "2 min"),
+        ):
             with self.subTest(value=value):
                 field.selectAll()
                 QtTest.QTest.keyClicks(field.lineEdit(), value)
@@ -66,7 +72,21 @@ class ImageIntervalFieldTest(unittest.TestCase):
                 self.assertEqual(field.value(), seconds)
                 self.assertEqual(field.text(), rendered)
         QtTest.QTest.keyClick(field, QtCore.Qt.Key.Key_Down)
-        self.assertEqual(field.text(), "59 s")
+        self.assertEqual(field.text(), "119 s")
+
+    def test_image_interval_accepts_large_values_and_restores_the_last_valid_entry(self):
+        field = self.field
+        seconds = 10**20
+        field.selectAll()
+        QtTest.QTest.keyClicks(field.lineEdit(), str(seconds))
+        QtTest.QTest.keyClick(field, QtCore.Qt.Key.Key_Return)
+        self.assertEqual(field.value(), seconds)
+        self.assertEqual(field.text(), f"{seconds} s")
+        field.selectAll()
+        QtTest.QTest.keyClicks(field.lineEdit(), "0")
+        QtTest.QTest.keyClick(field, QtCore.Qt.Key.Key_Return)
+        self.assertEqual(field.value(), seconds)
+        self.assertEqual(field.text(), f"{seconds} s")
 
 
 @unittest.skipUnless(qt_available(), "PySide6 is not installed")
@@ -92,15 +112,15 @@ class SettingsFormTest(WindowTestCase):
 
     def test_image_interval_settings_only_persist_on_save(self):
         field = self.form.fields[schema.MOD_IMAGE_INTERVAL]
-        field.setValue(60)
+        field.setValue(120)
         self.assertEqual(self.window.cfg[schema.MOD_IMAGE_INTERVAL], 5)
         with patch("mod_manager.storage.save_config") as save:
             self.window._save_settings()
-        self.assertEqual(save.call_args.args[0][schema.MOD_IMAGE_INTERVAL], 60)
-        self.assertEqual(self.window.cfg[schema.MOD_IMAGE_INTERVAL], 60)
+        self.assertEqual(save.call_args.args[0][schema.MOD_IMAGE_INTERVAL], 120)
+        self.assertEqual(self.window.cfg[schema.MOD_IMAGE_INTERVAL], 120)
         field.setValue(59)
         self.window.settings.reset()
-        self.assertEqual(field.text(), "1 min")
+        self.assertEqual(field.text(), "2 min")
 
     def test_sections_are_rendered_in_schema_order(self):
         self.assertEqual(list(self.form.sections), [title for title, _specs in schema.SETTINGS_SECTIONS])

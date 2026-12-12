@@ -10,6 +10,7 @@ from PySide6 import QtCore, QtGui, QtWidgets
 from ..theme import tokens
 from .style_utils import LINK, apply_margins, clear_layout, fixed_size_policy, set_variant
 from .buttons import icon_button
+from .detail_thumbnail_gallery import DetailThumbnailGallery
 from .flow_layout import FlowLayout
 from .image_navigation import IMAGE_DIRECTIONS, arrow_rects
 
@@ -324,7 +325,8 @@ class DetailPanel(QtWidgets.QScrollArea):
         content_count = 0
         for index in range(self.layout.count()):
             item = self.layout.itemAt(index)
-            if item.spacerItem() is not None or item.isEmpty():
+            if (item.spacerItem() is not None or item.isEmpty()
+                    or isinstance(item.widget(), DetailThumbnailGallery)):
                 continue
             content_count += 1
             if isinstance(item.widget(), DetailImageLabel):
@@ -340,8 +342,14 @@ class DetailPanel(QtWidgets.QScrollArea):
         )
 
     def rescale_images(self) -> None:
+        gallery = self.frame.findChild(DetailThumbnailGallery)
         for image in self.frame.findChildren(DetailImageLabel):
-            image.update_scaled_pixmap(self.image_target_size(image))
+            target = self.image_target_size(image)
+            image.update_scaled_pixmap(target)
+            if isinstance(image, DetailPreviewImage) and gallery is not None:
+                pixmap = image.pixmap()
+                spare = target.height() - image.height() if pixmap and not pixmap.isNull() else 0
+                gallery.fit(self.available_width(), spare, self.layout.spacing())
 
     def dates_fit_on_one_row(self, first: str, second: str, available_width: int | None = None) -> bool:
         if available_width is None:

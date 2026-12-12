@@ -1,11 +1,20 @@
 from __future__ import annotations
 
+from pathlib import Path
+from time import monotonic_ns
+
 from PySide6 import QtCore
 
 from ...settings_schema import mod_image_interval_seconds
 from ..theme import tokens
+from ..widgets.detail_thumbnail_gallery import DetailThumbnailGallery
 from ..widgets.detail_view import DetailPreviewImage
 from ..widgets.image_navigation import ImageCursor
+
+
+NANOSECONDS_PER_MILLISECOND = 1_000_000
+NANOSECONDS_PER_SECOND = 1_000_000_000
+MAX_QT_TIMER_INTERVAL_MS = 2_147_483_647
 
 
 class DetailCarouselController(QtCore.QObject):
@@ -14,11 +23,15 @@ class DetailCarouselController(QtCore.QObject):
         self.window = window
         self.panel = None
         self.image = None
+        self.thumbnails = None
         self.mod_name = None
         self.cursor = None
+        self._displayed_path: Path | None = None
+        self._unreadable_thumbnails: set[Path] = set()
         self._loaded = False
         self._refreshing = False
         self._size = QtCore.QSize(tokens.DETAIL_DECODE_SIZE, tokens.DETAIL_DECODE_SIZE)
+        self._deadline_ns: int | None = None
         self.timer = QtCore.QTimer(self)
         self.timer.setSingleShot(True)
         self.timer.timeout.connect(self._play)
@@ -33,37 +46,52 @@ class DetailCarouselController(QtCore.QObject):
         if self.mod_name != name or self.cursor is None or self.cursor.paths != paths:
             self.mod_name = name
             self.cursor = ImageCursor(paths)
+            self._unreadable_thumbnails.clear()
         image = DetailPreviewImage(self.panel.frame)
         self.image = image
         image.imageRequested.connect(self.advance)
         image.installEventFilter(self)
         self.panel.add_widget(image)
+        if self.cursor.can_navigate:
+            self.thumbnails = DetailThumbnailGallery(self.panel.frame)
+            self.thumbnails.capacityChanged.connect(self.refresh)
+            self.thumbnails.frameRequested.connect(self.select)
+            self.panel.add_widget(self.thumbnails)
         self.refresh()
 
     def detach(self) -> None:
-        self.timer.stop()
+        self._stop_timer()
         self._remove_image()
         self._loaded = False
 
     def _remove_image(self) -> None:
         image, self.image = self.image, None
+        thumbnails, self.thumbnails = self.thumbnails, None
+        self._displayed_path = None
         if image is not None:
             image.removeEventFilter(self)
             image.imageRequested.disconnect(self.advance)
-            self.panel.layout.removeWidget(image)
-            image.hide()
-            image.setParent(None)
-            image.deleteLater()
+        if thumbnails is not None:
+            thumbnails.capacityChanged.disconnect(self.refresh)
+            thumbnails.frameRequested.disconnect(self.select)
+        for widget in (image, thumbnails):
+            if widget is not None:
+                self.panel.layout.removeWidget(widget)
+                widget.hide()
+                widget.setParent(None)
+                widget.deleteLater()
 
     def reset_cursor(self) -> None:
-        self.timer.stop()
+        self._stop_timer()
         self.mod_name = None
         self.cursor = None
 
     def eventFilter(self, obj, event) -> bool:
         kind = event.type()
         if kind == QtCore.QEvent.Hide:
-            self.timer.stop()
+            self._stop_timer()
+        elif kind == QtCore.QEvent.Show and obj is self.panel:
+            self.refresh()
         elif kind in (QtCore.QEvent.Show, QtCore.QEvent.Resize, QtCore.QEvent.WindowStateChange):
             self._sync_timer()
         return False
@@ -76,21 +104,43 @@ class DetailCarouselController(QtCore.QObject):
     def _sync_timer(self, *_args) -> None:
         if self._can_play():
             if not self.timer.isActive():
-                self.timer.start(mod_image_interval_seconds(self.window.cfg) * 1000)
+                now = monotonic_ns()
+                seconds = mod_image_interval_seconds(self.window.cfg)
+                self._deadline_ns = now + seconds * NANOSECONDS_PER_SECOND
+                self._start_timer_chunk(self._deadline_ns - now)
         else:
-            self.timer.stop()
+            self._stop_timer()
+
+    def _start_timer_chunk(self, remaining_ns: int) -> None:
+        milliseconds, remainder = divmod(remaining_ns, NANOSECONDS_PER_MILLISECOND)
+        self.timer.start(min(milliseconds + bool(remainder), MAX_QT_TIMER_INTERVAL_MS))
+
+    def _stop_timer(self) -> None:
+        self._deadline_ns = None
+        self.timer.stop()
 
     def interval_changed(self) -> None:
-        self.timer.stop()
+        self._stop_timer()
         self._sync_timer()
 
     def _play(self) -> None:
-        if self._can_play():
+        if self._deadline_ns is None or not self._can_play():
+            self._stop_timer()
+            return
+        remaining_ns = self._deadline_ns - monotonic_ns()
+        if remaining_ns > 0:
+            self._start_timer_chunk(remaining_ns)
+        else:
             self.advance(1)
 
     def advance(self, step: int) -> None:
         if self.cursor is not None and self.cursor.advance(step):
-            self.timer.stop()
+            self._stop_timer()
+            self.refresh()
+
+    def select(self, path: Path) -> None:
+        if self.cursor is not None and (self.cursor.select(path) or path == self._displayed_path):
+            self._stop_timer()
             self.refresh()
 
     def image_ready(self, name: str) -> None:
@@ -108,6 +158,7 @@ class DetailCarouselController(QtCore.QObject):
             self._loaded = pixmap is not None and not pixmap.isNull()
             self.image.set_navigation_available(self.cursor.can_navigate)
             if self._loaded:
+                self._displayed_path = self.cursor.path
                 self.image.show()
                 if self.image.show_frame(pixmap):
                     self.panel.rescale_images()
@@ -118,9 +169,36 @@ class DetailCarouselController(QtCore.QObject):
                         self.window.motion.fade_in(self.image)
             elif pixmap is not None:
                 self._remove_image()
+            self._refresh_thumbnails()
             self._sync_timer()
         finally:
             self._refreshing = False
+
+    def _refresh_thumbnails(self) -> None:
+        gallery = self.thumbnails
+        if gallery is None:
+            return
+        frames = []
+        if gallery.capacity >= 2 and self._displayed_path is not None and self.panel.isVisible():
+            size = gallery.image_size()
+            while True:
+                page = self._thumbnail_page(gallery.capacity)
+                frames = [(path, number, self.window.images.request(
+                    self.window.cfg, self.mod_name, size, path=path,
+                )) for path, number in page]
+                unreadable = {path for path, _, pixmap in frames if pixmap is not None and pixmap.isNull()}
+                if not unreadable:
+                    break
+                self._unreadable_thumbnails.update(unreadable)
+        gallery.show_frames(frames, self._displayed_path)
+
+    def _thumbnail_page(self, capacity: int) -> list[tuple[Path, int]]:
+        entries = [(path, number) for number, path in enumerate(self.cursor.paths, start=1)
+                   if path not in self._unreadable_thumbnails]
+        index = next((index for index, (path, _) in enumerate(entries) if path == self._displayed_path), 0)
+        page_start = index // capacity * capacity
+        start = min(page_start, max(0, len(entries) - capacity))
+        return entries[start:start + capacity]
 
     def shutdown(self) -> None:
         self.detach()

@@ -15,19 +15,19 @@ from tests.cli_support import CliEnvironment
 
 
 class CliRequestTests(CliEnvironment, unittest.TestCase):
-    def test_image_interval_stores_whole_seconds_and_rejects_values_outside_the_range(self):
+    def test_image_interval_stores_positive_whole_seconds(self):
         option = "--mod-image-interval-seconds"
         key = "mod_image_interval_seconds"
         self.assertEqual(storage.load_config()[key], 5)
-        for value in ("1", "60"):
+        for value in ("1", "60", "61", "120", "100000000000000000000"):
             with self.subTest(value=value):
                 code, _output, errors = self.request(["settings", "set", option, value])
                 self.assertEqual(code, 0, errors)
                 self.assertEqual(storage.load_config()[key], int(value))
-        for value in ("0", "61", "1.5", "1 min"):
+        for value in ("0", "-1", "1.5", "1 min", "1%"):
             with self.subTest(value=value):
                 self.assertEqual(self.request(["settings", "set", option, value])[0], 2)
-                self.assertEqual(storage.load_config()[key], 60)
+                self.assertEqual(storage.load_config()[key], 100000000000000000000)
 
     def test_background_transparency_accepts_percentages_and_preserves_the_last_valid_value(self):
         option = "--gui-background-transparency-percent"
