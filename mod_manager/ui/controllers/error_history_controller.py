@@ -150,8 +150,7 @@ class ErrorHistoryController(QtCore.QObject):
                     prompts.show_error(self.window, COPY_RECOVERY_TITLE, save_error[0])
                     self.window._set_status(t("copy_retry_cancelled_value0", value0=save_error[0]))
                     return
-                self.window.cfg = self.window.context.replace_config(cfg)
-                self.window.tile_delegate.cfg = cfg
+                self.window._replace_config(cfg)
                 self.window.library.invalidate()
                 self.window.refresh_mods()
                 if isinstance(value, tuple):

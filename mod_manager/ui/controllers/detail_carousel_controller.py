@@ -7,8 +7,7 @@ from PySide6 import QtCore
 
 from ...settings_schema import mod_image_interval_seconds
 from ..theme import tokens
-from ..widgets.detail_thumbnail_gallery import DetailThumbnailGallery
-from ..widgets.detail_view import DetailPreviewImage
+from ..widgets.detail_view import DetailGalleryPreview, DetailPreviewImage
 from ..widgets.image_navigation import ImageCursor
 
 
@@ -22,6 +21,7 @@ class DetailCarouselController(QtCore.QObject):
         super().__init__(window)
         self.window = window
         self.panel = None
+        self.preview = None
         self.image = None
         self.thumbnails = None
         self.mod_name = None
@@ -48,15 +48,16 @@ class DetailCarouselController(QtCore.QObject):
             self.cursor = ImageCursor(paths)
             self._unreadable_thumbnails.clear()
         image = DetailPreviewImage(self.panel.frame)
+        preview = DetailGalleryPreview(image, self.panel.frame) if self.cursor.can_navigate else image
+        self.preview = preview
         self.image = image
         image.imageRequested.connect(self.advance)
         image.installEventFilter(self)
-        self.panel.add_widget(image)
-        if self.cursor.can_navigate:
-            self.thumbnails = DetailThumbnailGallery(self.panel.frame)
+        self.panel.add_widget(preview)
+        self.thumbnails = preview.thumbnails if isinstance(preview, DetailGalleryPreview) else None
+        if self.thumbnails is not None:
             self.thumbnails.capacityChanged.connect(self.refresh)
             self.thumbnails.frameRequested.connect(self.select)
-            self.panel.add_widget(self.thumbnails)
         self.refresh()
 
     def detach(self) -> None:
@@ -65,6 +66,7 @@ class DetailCarouselController(QtCore.QObject):
         self._loaded = False
 
     def _remove_image(self) -> None:
+        preview, self.preview = self.preview, None
         image, self.image = self.image, None
         thumbnails, self.thumbnails = self.thumbnails, None
         self._displayed_path = None
@@ -74,12 +76,11 @@ class DetailCarouselController(QtCore.QObject):
         if thumbnails is not None:
             thumbnails.capacityChanged.disconnect(self.refresh)
             thumbnails.frameRequested.disconnect(self.select)
-        for widget in (image, thumbnails):
-            if widget is not None:
-                self.panel.layout.removeWidget(widget)
-                widget.hide()
-                widget.setParent(None)
-                widget.deleteLater()
+        if preview is not None:
+            self.panel.layout.removeWidget(preview)
+            preview.hide()
+            preview.setParent(None)
+            preview.deleteLater()
 
     def reset_cursor(self) -> None:
         self._stop_timer()

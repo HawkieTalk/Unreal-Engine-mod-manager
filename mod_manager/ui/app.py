@@ -88,7 +88,7 @@ from .theme import colors, tokens
 from .task_runner import TaskRunner
 from .motion import MotionController
 from .controllers.interaction_controller import InteractionController
-from .image_cache import ImageCache
+from .image_cache import ImageCache, ImageKey
 from .controllers.library_controller import LibraryController
 from .controllers.image_prefetch_controller import ImagePrefetchController
 from .widgets.completer import replace_filter_options
@@ -147,6 +147,7 @@ class ModManagerGui(QtWidgets.QMainWindow):
         super().__init__()
         self.setWindowTitle(f"{APP_NAME} v{APP_VERSION}")
         self.cfg = normalize_game_profiles(load_config())
+        self._pending_config_values: dict[str, tuple[object, object]] = {}
         self._window_background = WindowBackground(self)
         self._applying_theme = False
         self.runner = TaskRunner(self)
@@ -696,8 +697,9 @@ class ModManagerGui(QtWidgets.QMainWindow):
     def _apply_details_visibility(self) -> None:
         visible = bool(self.cfg.get("mod_details_visible", True))
         self.details_button.setChecked(visible)
+        was_hidden = self.detail_scroll.isHidden()
         self.detail_scroll.setVisible(visible)
-        if visible:
+        if visible and was_hidden:
             self._restore_tile_splitter_sizes()
 
     def _build_presets(self):
@@ -729,35 +731,28 @@ class ModManagerGui(QtWidgets.QMainWindow):
         return not self.operation_blocked and not set(names).intersection(self.runner.pending_mods)
 
     def _queue_config_save(self, keys) -> None:
-        values = {key: deepcopy(self.cfg[key]) for key in keys}
+        request = object()
+        for key in keys:
+            self._pending_config_values[key] = request, deepcopy(self.cfg[key])
         base = {}
 
         def before():
+            owned_keys = [key for key in keys if key in self._pending_config_values
+                          and self._pending_config_values[key][0] is request]
+            if not owned_keys:
+                return False
             base.update(deepcopy(self.cfg))
-            base.update(values)
+            for key in owned_keys:
+                _, value = self._pending_config_values.pop(key)
+                base[key] = value
             return True
 
-        def done(_result):
-            changed = any(self.cfg.get(key) != value for key, value in values.items())
-            self.cfg.update(values)
-            if not changed:
-                return
-            if "mod_view_mode" in values:
-                self.mod_view_mode.set(normalize_view_mode(values["mod_view_mode"]))
-                self._show_mod_view()
-            if "mod_details_visible" in values:
-                self._apply_details_visibility()
-            if "mod_sort_key" in values:
-                self.mod_sort_key = normalize_sort_key(values["mod_sort_key"])
-                self.mod_sort_reverse = bool(values["mod_sort_reverse"])
-                self.order_var.set(values["order_var"])
-                self.order_box.setCurrentText(values["order_var"])
-                self._update_mod_order_direction_button()
-                self._render_mods()
-            if "tile_size" in values:
-                self.tiles_view.viewport().update()
+        self.runner.run(t("saving_settings"), lambda: save_config(base), blocking=False, prepare=before)
 
-        self.runner.run(t("saving_settings"), lambda: save_config(base), done, blocking=False, prepare=before)
+    def _replace_config(self, cfg: dict) -> None:
+        cfg.update({key: value for key, (_, value) in self._pending_config_values.items()})
+        self.cfg = self.context.replace_config(cfg)
+        self.tile_delegate.cfg = cfg
 
     def _queue_changed(self) -> None:
         self.mods_model.set_active_mods(self.runner.pending_mods)
@@ -911,7 +906,7 @@ class ModManagerGui(QtWidgets.QMainWindow):
         self.mod_view_mode.set(mode)
         self.cfg["mod_view_mode"] = mode
         self._queue_config_save(("mod_view_mode",))
-        self._show_mod_view()
+        self._show_mod_view(refresh_detail=False)
 
     def _set_mod_order(self, text: str) -> None:
         options = self._mod_order_options()
@@ -934,12 +929,13 @@ class ModManagerGui(QtWidgets.QMainWindow):
     def _activate_mod_order(self, _index: int) -> None:
         self._set_mod_order(self.order_box.currentText())
 
-    def _show_mod_view(self) -> None:
+    def _show_mod_view(self, *, refresh_detail: bool = True) -> None:
         is_tiles = self._is_tile_view()
         self.mods_stack.setCurrentWidget((self.tiles_view if is_tiles else self.mods_table) if self.current_mods_shown else self.library_empty)
         self.view_list_button.setChecked(not is_tiles)
         self.view_tiles_button.setChecked(is_tiles)
-        self._refresh_selected_detail()
+        if refresh_detail:
+            self._refresh_selected_detail()
         self._apply_details_visibility()
 
     def _sort_mods(self, key: str) -> None:
@@ -1345,13 +1341,18 @@ class ModManagerGui(QtWidgets.QMainWindow):
         snapshot = self.library.snapshot
         self.detail_carousel.open(mod_name, snapshot.artwork.get(mod_name, ()) if snapshot else ())
 
-    def _image_ready(self, mod_name: str) -> None:
+    def _image_ready(self, key: ImageKey) -> None:
+        if not key.cover:
+            if self.detail_scroll.isVisible():
+                self.detail_carousel.image_ready(key.name)
+            return
+        if not self.tiles_view.isVisible():
+            return
         for row, mod in enumerate(self.current_mods_shown):
-            if mod.name == mod_name:
+            if mod.name == key.name:
                 index = self.mods_model.index(row, 0)
                 self.tiles_view.viewport().update(self.tiles_view.visualRect(index))
                 break
-        self.detail_carousel.image_ready(mod_name)
 
     def _detail_image_target_size(self, image: DetailImageLabel | None = None) -> QtCore.QSize:
         return self.detail_scroll.image_target_size(image)
@@ -1857,10 +1858,9 @@ class ModManagerGui(QtWidgets.QMainWindow):
         self.settings.save()
 
     def apply_saved_settings(self, new_cfg: dict, theme_changed: bool) -> None:
-        self.cfg = self.context.replace_config(new_cfg)
+        self._replace_config(new_cfg)
         self._apply_background_transparency()
         self.motion.set_enabled(bool(new_cfg.get("gui_animations_enabled", True)))
-        self.tile_delegate.cfg = new_cfg
         self.trash.view.cfg = self.cfg
         self.trash.view.tile_delegate.cfg = self.cfg
         self.trash.view.set_mode(self.cfg.get("trash_view_mode", "list"), persist=False)

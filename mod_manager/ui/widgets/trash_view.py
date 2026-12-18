@@ -70,7 +70,7 @@ class TrashView(QtWidgets.QWidget):
         self.mode_control.setToolTip(spec.tooltip)
         self.mode_control.valueChanged.connect(self.set_mode)
         if self.images:
-            self.images.ready.connect(lambda _name: self.tiles.viewport().update())
+            self.images.ready.connect(lambda _key: self.tiles.viewport().update())
         self.status = QtWidgets.QLabel(t("trash_empty"), self)
         self.status.setWordWrap(True)
         self.toolbar = IconToolbar(self)

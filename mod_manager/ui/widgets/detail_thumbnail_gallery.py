@@ -69,19 +69,34 @@ class DetailThumbnailGallery(QtWidgets.QWidget):
     def image_size(self) -> QtCore.QSize:
         return _ICON_SIZE * self.devicePixelRatioF()
 
-    def fit(self, width: int, spare_height: int, outer_spacing: int) -> None:
+    def fitted_grid(self, width: int, height: int, spare_height: int, outer_spacing: int) -> tuple[int, int, bool]:
         spacing = self._grid.spacing()
-        columns = (width + spacing) // (tokens.DETAIL_THUMBNAIL_WIDTH + spacing)
-        rows = min(2, max(0, (spare_height - outer_spacing + spacing)
-                              // (tokens.DETAIL_THUMBNAIL_HEIGHT + spacing)))
+        thumbnail_width = tokens.DETAIL_THUMBNAIL_WIDTH
+        row_extent = tokens.DETAIL_THUMBNAIL_HEIGHT + spacing
+        columns = (width + spacing) // (thumbnail_width + spacing)
+        rows = min(2, max(0, (spare_height - outer_spacing + spacing) // row_extent))
+        side_rows = (height + spacing) // row_extent
+        side_image_width = width - tokens.DETAIL_IMAGE_INSET - outer_spacing - thumbnail_width
+        side = (
+            columns * rows < 2 and side_rows >= 2 and side_image_width >= 2 * thumbnail_width
+        )
+        if side:
+            return 1, side_rows, side
+        return columns, rows, side
+
+    def set_grid(self, columns: int, rows: int, side: bool) -> None:
         if (columns, rows) != (self._columns, self._rows):
             self._columns, self._rows = columns, rows
+            horizontal_policy = QtWidgets.QSizePolicy.Fixed if side else QtWidgets.QSizePolicy.Ignored
+            self.setSizePolicy(horizontal_policy, QtWidgets.QSizePolicy.Fixed)
             self.capacityChanged.emit()
 
     def show_frames(self, frames: list[tuple[Path, int, QtGui.QPixmap | None]], current: Path | None) -> None:
         if sum(pixmap is not None for _, _, pixmap in frames) < 2:
             frames = []
         arrangement = self._columns, tuple(path for path, _, _ in frames)
+        focus = QtWidgets.QApplication.focusWidget()
+        had_focus = focus in self._buttons.values()
         if self._arrangement != arrangement:
             self._arrange(frames)
             self._arrangement = arrangement
@@ -90,6 +105,12 @@ class DetailThumbnailGallery(QtWidgets.QWidget):
             button.show_preview(pixmap)
             button.setChecked(path == current)
         self.setVisible(bool(frames))
+        if had_focus and focus not in self._buttons.values():
+            current_button = self._buttons.get(current) if current is not None else None
+            if current_button is not None and current_button.isEnabled():
+                current_button.setFocus(QtCore.Qt.OtherFocusReason)
+            else:
+                self.parentWidget().setFocus(QtCore.Qt.OtherFocusReason)
 
     def _arrange(self, frames: list[tuple[Path, int, QtGui.QPixmap | None]]) -> None:
         for button in self._buttons.values():

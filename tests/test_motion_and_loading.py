@@ -25,6 +25,34 @@ def advance_motion(window, fraction=1.0):
 
 
 class StartupAndMotionTests(WindowTestCase):
+    def test_detail_and_tile_decodes_only_update_their_consumer(self):
+        window = self.window
+        window._set_view_mode("tiles")
+        window.show()
+        self.qt_app.processEvents()
+        viewport = window.tiles_view.viewport()
+        size = QtCore.QSize(24, 24)
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "preview.png"
+            image = QtGui.QImage(size, QtGui.QImage.Format_RGB32)
+            image.fill(QtGui.QColor("blue"))
+            self.assertTrue(image.save(str(path)))
+            with patch.object(viewport, "update") as repaint, patch.object(window.detail_carousel, "image_ready") as detail:
+                window.images.request(window.cfg, "combat.pak", size, path=path)
+                detail.assert_called_once_with("combat.pak")
+                repaint.assert_not_called()
+                detail.reset_mock()
+
+                window.images.request(window.cfg, "combat.pak", size, path=path, cover=True)
+                repaint.assert_called_once()
+                detail.assert_not_called()
+
+                window._set_view_mode("list")
+                repaint.reset_mock()
+                window.images.request(window.cfg, "ui.pak", size, path=path, cover=True)
+                repaint.assert_not_called()
+                detail.assert_not_called()
+
     def test_favorite_change_has_intermediate_pixels_after_data_is_saved(self):
         self.window.show()
         self.window._set_view_mode("tiles")

@@ -45,7 +45,7 @@ def decode_image(cfg, key: ImageKey, path_for) -> QtGui.QImage:
 
 
 class ImageCache(QtCore.QObject):
-    ready = QtCore.Signal(str)
+    ready = QtCore.Signal(object)
 
     def __init__(self, runner, path_for, parent=None):
         super().__init__(parent)
@@ -137,7 +137,7 @@ class ImageCache(QtCore.QObject):
                 while self._bytes > tokens.IMAGE_CACHE_BYTES or len(self._cache) > tokens.IMAGE_CACHE_ENTRIES:
                     _old, (_pixmap, old_cost) = self._cache.popitem(last=False)
                     self._bytes -= old_cost
-            self.ready.emit(key.name)
+            self.ready.emit(key)
         self._dispatch()
 
     def invalidate(self, name: str) -> None:

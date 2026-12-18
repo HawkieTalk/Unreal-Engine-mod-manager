@@ -275,7 +275,7 @@ class LibraryCarouselTests(WindowTestCase):
         original_size = image.pixmap().size()
         minimum_height = panel.height() - (panel.image_target_size(image).height() - image.height())
         row_height = tokens.DETAIL_THUMBNAIL_HEIGHT + panel.layout.spacing()
-        for rows, spare in ((2, row_height * 3), (1, row_height + 2), (0, row_height - 2), (2, row_height * 2 + 2)):
+        for rows, spare in ((2, row_height * 3), (1, row_height + 2), (2, row_height * 2 + 2)):
             with self.subTest(rows=rows):
                 panel.setFixedHeight(minimum_height + spare)
                 settle(self.qt_app)
@@ -286,6 +286,74 @@ class LibraryCarouselTests(WindowTestCase):
                 if buttons:
                     top = buttons[0].mapTo(panel.viewport(), QtCore.QPoint()).y()
                     self.assertGreaterEqual(top, image.mapTo(panel.viewport(), QtCore.QPoint(0, image.height())).y())
+
+    def test_thumbnails_move_to_the_right_and_back_with_the_current_frame(self):
+        image = self.show_gallery(('red', 'green', 'blue'), image_size=(480, 180))
+        panel = self.window.detail_scroll
+        viewport = panel.viewport()
+        full_image_size = image.pixmap().size()
+        image_height = panel.height() - (panel.image_target_size(image).height() - image.height())
+        row_height = tokens.DETAIL_THUMBNAIL_HEIGHT + panel.layout.spacing()
+        chosen = self.thumbnail_buttons()[-1]
+        chosen.setFocus()
+        QtTest.QTest.keyClick(chosen, QtCore.Qt.Key_Space)
+
+        for side, spare in ((True, row_height - 2), (False, row_height + 2), (True, row_height - 2)):
+            with self.subTest(side=side):
+                panel.setFixedHeight(image_height + spare)
+                settle(self.qt_app)
+                buttons = self.thumbnail_buttons()
+                self.assertGreaterEqual(len(buttons), 2)
+                self.assertIn(chosen, buttons)
+                self.assertTrue(chosen.isChecked())
+                self.assertTrue(chosen.hasFocus())
+                self.assert_frame(image, 'blue')
+                self.assertTrue(all(button.isEnabled() for button in buttons))
+                image_size = image.pixmap().deviceIndependentSize()
+                self.assertLessEqual(image_size.width(), image.width())
+                self.assertEqual(panel.horizontalScrollBar().maximum(), 0)
+                self.assertEqual(panel.verticalScrollBar().maximum(), 0)
+                if side:
+                    right = image.mapTo(viewport, QtCore.QPoint(image.width(), 0)).x()
+                    self.assertTrue(all(button.mapTo(viewport, QtCore.QPoint()).x() >= right for button in buttons))
+                    self.assertEqual(len({button.x() for button in buttons}), 1)
+                    self.assertEqual(len({button.y() for button in buttons}), len(buttons))
+                    self.assertLess(image.pixmap().size().width(), full_image_size.width())
+                else:
+                    bottom = image.mapTo(viewport, QtCore.QPoint(0, image.height())).y()
+                    self.assertTrue(all(button.mapTo(viewport, QtCore.QPoint()).y() >= bottom for button in buttons))
+                    self.assertEqual(image.pixmap().size(), full_image_size)
+                geometry = (image.geometry(), [button.geometry() for button in buttons])
+                settle(self.qt_app)
+                self.assertEqual((image.geometry(), [button.geometry() for button in buttons]), geometry)
+
+    def test_narrow_preview_keeps_image_navigation_when_thumbnails_do_not_fit(self):
+        image = self.show_gallery(('red', 'blue'), image_size=(480, 180))
+        panel = self.window.detail_scroll
+        panel.setFixedWidth(3 * tokens.DETAIL_THUMBNAIL_WIDTH + 2 * tokens.DETAIL_MARGIN)
+        settle(self.qt_app)
+        full_image_size = image.pixmap().size()
+        image_height = panel.height() - (panel.image_target_size(image).height() - image.height())
+        panel.setFixedHeight(image_height + tokens.DETAIL_THUMBNAIL_HEIGHT)
+        settle(self.qt_app)
+
+        self.assertEqual(self.thumbnail_buttons(), [])
+        self.assertEqual(image.pixmap().size(), full_image_size)
+        self.assertEqual(panel.horizontalScrollBar().maximum(), 0)
+        QtTest.QTest.keyClick(image, QtCore.Qt.Key_Left)
+        self.assert_frame(image, 'blue')
+
+    def test_sidebar_reserves_no_width_when_only_one_image_is_readable(self):
+        image = self.show_gallery(('red', None), image_size=(480, 180))
+        panel = self.window.detail_scroll
+        full_image_size = image.pixmap().size()
+        image_height = panel.height() - (panel.image_target_size(image).height() - image.height())
+        panel.setFixedHeight(image_height + tokens.DETAIL_THUMBNAIL_HEIGHT)
+        settle(self.qt_app)
+
+        self.assertEqual(self.thumbnail_buttons(), [])
+        self.assertEqual(image.pixmap().size(), full_image_size)
+        self.assertEqual(panel.horizontalScrollBar().maximum(), 0)
 
     def test_thumbnails_skip_invalid_images_and_track_manual_and_automatic_navigation(self):
         image = self.show_gallery(('red', None, 'blue'))
