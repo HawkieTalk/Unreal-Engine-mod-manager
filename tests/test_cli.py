@@ -127,7 +127,7 @@ class CliRequestTests(CliEnvironment, unittest.TestCase):
     def test_copy_overwrite_requires_flag_and_preserves_source(self):
         self.add_mods("a.pak")
         (self.game / "a.pak").write_text("old", encoding="utf-8")
-        self.assertEqual(self.request(["mods", "install"])[0], 0)
+        self.assertEqual(self.request(["mods", "install"])[0], 1)
         self.assertEqual((self.game / "a.pak").read_text(), "old")
         self.cfg["game_profiles"][0]["mod_group_extensions"] = ".pak,.utoc"
         self.add_mods("a.utoc")
@@ -143,7 +143,7 @@ class CliRequestTests(CliEnvironment, unittest.TestCase):
         real_copy = links.copy_path
         def copy(source, destination, overwrite=False):
             return (False, "access denied") if source.name == "b.pak" else real_copy(source, destination, overwrite)
-        with patch("mod_manager.links.copy_path", side_effect=copy):
+        with patch("mod_manager.install_transaction.copy_path", side_effect=copy):
             code, output, error = self.request(["mods", "install"])
         self.assertEqual(code, 1)
         self.assertIn("Installed 1/2", output)
@@ -156,7 +156,9 @@ class CliRequestTests(CliEnvironment, unittest.TestCase):
         self.add_mods("a.pak")
         self.request(["mods", "install"])
         for command, operands in (("uninstall", []), ("toggle", ["1"])):
-            with self.subTest(command=command), patch("mod_manager.mods.remove_path", return_value=(False, "locked")):
+            with self.subTest(command=command), patch(
+                "mod_manager.install_transaction._move_no_replace", side_effect=PermissionError("locked"),
+            ):
                 code, output, errors = self.request(["mods", command, *operands])
             self.assertEqual(code, 1)
             self.assertIn("Errors: 1", output)
@@ -253,7 +255,7 @@ class CliRequestTests(CliEnvironment, unittest.TestCase):
         self.add_mods("a.pak")
         self.request(["mods", "install"])
         self.request(["presets", "save", "one"])
-        with patch("mod_manager.mods.remove_path", return_value=(False, "locked")):
+        with patch("mod_manager.install_transaction._move_no_replace", side_effect=PermissionError("locked")):
             code, _output, errors = self.request(["presets", "toggle", "1"])
         self.assertEqual(code, 1)
         self.assertIn("locked", errors)

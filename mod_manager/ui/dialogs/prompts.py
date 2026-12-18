@@ -5,6 +5,17 @@ from ...i18n import t
 from PySide6 import QtGui, QtWidgets
 
 
+def choose_install_conflict(parent, conflict) -> str:
+    from .install_conflict import InstallConflictDialog
+
+    dialog = InstallConflictDialog(parent, conflict)
+    try:
+        dialog.exec()
+        return dialog.choice
+    finally:
+        dialog.deleteLater()
+
+
 def review_preset_plan(parent, plan) -> bool:
     from ..widgets.preset_review import PresetReview
     dialog = PresetReview(parent, plan)

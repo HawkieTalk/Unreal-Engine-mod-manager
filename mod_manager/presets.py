@@ -6,7 +6,9 @@ from typing import Dict, List, Tuple
 
 from .models import ModItem, OperationItem, OperationResult
 from .mods import discover_mods, list_installed_mods, apply_mods_batch_result, deactivate_mod_result
+from .install_conflicts import InstallDecisions
 from .storage import load_presets, save_presets, load_preset_records, mark_preset_managed
+from .storage_policy import storage_policy
 from .collection_utils import page_slice, paginate
 
 def save_preset_from_installed(cfg: Dict, name: str) -> Tuple[bool, str]:
@@ -68,6 +70,7 @@ def toggle_presets_result(
 
 def _toggle_presets_result(
     cfg: Dict, names: List[str], installed_set: set[str], overwrite: bool,
+    *, decisions: InstallDecisions | None = None,
 ) -> Tuple[str, OperationResult, List[str]]:
     presets = load_presets()
     last_operation = ""
@@ -84,10 +87,12 @@ def _toggle_presets_result(
             result = deactivate_preset_result(cfg, name)
             label = t('deactivated')
         else:
-            result = apply_preset_result(cfg, name, overwrite)
+            result = apply_preset_result(cfg, name, overwrite, decisions=decisions)
             label = t('installed_mods')
-        successes = sum(item.success for item in result.items)
+        successes = sum(item.success and item.action in ("installed", "uninstalled") for item in result.items)
         last_operation = f"{label}: {successes}, Errors: {result.errors}"
+        if any(item.action in ("partial", "skipped") for item in result.items):
+            last_operation = result.summary()
         items.extend(result.items)
         messages.extend(_preset_messages(result, install=not all_on))
     return last_operation, OperationResult(tuple(items)), messages
@@ -137,7 +142,7 @@ def toggle_presets_by_indexes(
 
 def apply_preset(cfg: Dict, name: str, overwrite: bool = False) -> Tuple[int, int, List[str]]:
     result = apply_preset_result(cfg, name, overwrite)
-    return sum(item.success for item in result.items), result.errors, _preset_messages(result, install=True)
+    return sum(item.success and item.action == "installed" for item in result.items), result.errors, _preset_messages(result, install=True)
 
 
 def _preset_messages(result: OperationResult, *, install: bool = False) -> List[str]:
@@ -146,18 +151,22 @@ def _preset_messages(result: OperationResult, *, install: bool = False) -> List[
         else f"{item.name}: {'OK' if item.success else 'ERR'} ({item.message})"
         for item in result.items
     ]
-    if install and not any(item.action == "installed" for item in result.items):
+    if install and not any(item.action in ("installed", "partial", "skipped") for item in result.items):
         messages.append(t('nothing_to_install_all_present_or_missing'))
     return messages
 
 
-def apply_preset_result(cfg: Dict, name: str, overwrite: bool = False) -> OperationResult:
+def apply_preset_result(
+    cfg: Dict, name: str, overwrite: bool = False, *, decisions: InstallDecisions | None = None,
+) -> OperationResult:
     work, skipped_missing = preset_mods_to_install(cfg, [name])
     missing = tuple(OperationItem(nm, "missing", False, t('text_09edde0d290d')) for nm in skipped_missing)
-    installed = apply_mods_batch_result(work, overwrite)
-    result = OperationResult(missing + installed.items)
-    if not result.errors:
-        mark_preset_managed(name, "applied")
+    options = {"decisions": decisions} if decisions is not None else {}
+    with storage_policy(config=cfg):
+        installed = apply_mods_batch_result(work, overwrite, **options)
+        result = OperationResult(missing + installed.items)
+        if all(item.success and item.action == "installed" for item in result.items):
+            mark_preset_managed(name, "applied")
     return result
 
 def deactivate_preset(cfg: Dict, name: str) -> Tuple[int, int, List[str]]:

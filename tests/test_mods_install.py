@@ -1,33 +1,30 @@
 from __future__ import annotations
 
-import tempfile
 import unittest
 from pathlib import Path
 from unittest.mock import patch
 
 from mod_manager.mods import (
     apply_mods_batch,
+    apply_mods_batch_result,
     deactivate_mod,
     discover_mods,
     existing_targets,
     overwrite_message,
 )
+from mod_manager.install_conflicts import plan_install_conflicts
+from tests.cli_support import CliEnvironment
 
 GROUP_SUFFIXES = (".pak", ".utoc", ".ucas")
 
 
-class CopyInstallTests(unittest.TestCase):
+class CopyInstallTests(CliEnvironment, unittest.TestCase):
     """Copy installs touch the real filesystem; unlike mklink they need no admin rights."""
 
     def setUp(self) -> None:
-        self.tmp = tempfile.TemporaryDirectory()
-        self.src = Path(self.tmp.name) / "source"
-        self.dst = Path(self.tmp.name) / "game"
-        self.src.mkdir()
-        self.dst.mkdir()
-
-    def tearDown(self) -> None:
-        self.tmp.cleanup()
+        super().setUp()
+        self.src = self.source
+        self.dst = self.game
 
     def _cfg(self, **overrides) -> dict:
         cfg = {
@@ -135,17 +132,18 @@ class CopyInstallTests(unittest.TestCase):
         self.assertEqual(list(self.dst.iterdir()), [])
         self.assertEqual(len(list(self.src.iterdir())), len(GROUP_SUFFIXES))
 
-    def test_a_half_installed_group_completes_without_an_error(self):
+    def test_an_unrecorded_matching_copy_can_be_skipped_without_claiming_it(self):
         self._write_group("Weapon", "payload")
         group = {"mod_group_extensions": ".pak,.utoc,.ucas"}
         (self.dst / "Weapon.pak").write_text("payload", encoding="utf-8")
 
         mod = self._mods(**group)[0]
         self.assertFalse(mod.installed)
-        results = apply_mods_batch([mod])
+        (conflict,) = plan_install_conflicts([mod])
+        result = apply_mods_batch_result([mod], decisions={conflict: "skip"})
 
-        self.assertEqual(results, [(True, "OK")])
-        self.assertTrue(self._mods(**group)[0].installed)
+        self.assertEqual(result.items[0].action, "partial")
+        self.assertTrue(self._mods(**group)[0].partially_installed)
 
     def test_overwrite_replaces_the_stale_member_of_a_half_installed_group(self):
         self._write_group("Weapon", "fresh")
@@ -179,12 +177,18 @@ class CopyInstallTests(unittest.TestCase):
     def test_a_link_profile_still_installs_through_the_link_layer(self):
         self._write("Weapon.pak")
 
-        with patch("mod_manager.mods._link_files", return_value=[(True, "OK")]) as link_files:
+        def link_file(source: Path, destination: Path) -> tuple[bool, str]:
+            destination.write_text(source.read_text())
+            return True, "OK"
+
+        with patch("mod_manager.install_transaction.mklink", side_effect=link_file) as make_link:
             results = apply_mods_batch(self._mods(install_mode="link"))
 
         self.assertEqual(results, [(True, "OK")])
-        self.assertEqual([f.src.name for f in link_files.call_args[0][0]], ["Weapon.pak"])
-        self.assertFalse((self.dst / "Weapon.pak").exists())
+        source, staged = make_link.call_args.args
+        self.assertEqual(source.name, "Weapon.pak")
+        self.assertTrue(staged.parent.name.startswith(".mod-deploy-"))
+        self.assertTrue((self.dst / "Weapon.pak").exists())
 
 
 if __name__ == "__main__":

@@ -2,10 +2,13 @@ from __future__ import annotations
 
 import tempfile
 import unittest
+from dataclasses import replace
 from pathlib import Path
 from unittest.mock import patch
 
 from mod_manager.models import ModFile, ModItem
+from mod_manager.mods import apply_mod
+from mod_manager.storage_policy import storage_policy
 from tests.qt_support import qt_available
 from tests.window_fixture import WindowTestCase
 
@@ -35,8 +38,12 @@ class ErrorHistoryGuiTests(WindowTestCase):
         self.window.current_mods_shown = self.mods
         self.window.cfg.update(mods_source_dir=str(self.source), game_mods_dir=str(self.destination))
         for patcher in (
-            patch("mod_manager.mods.is_windows", return_value=False),
-            patch("mod_manager.mods.mklink", return_value=(False, "You do not have sufficient privilege")),
+            patch("mod_manager.storage.CONFIG_PATH", root / "config.json"),
+            patch("mod_manager.storage.PRESETS_PATH", root / "presets.json"),
+            patch("mod_manager.storage.LABELS_PATH", root / "labels.json"),
+            patch("mod_manager.storage.PROFILE_DATA_DIR", root / "profiles"),
+            patch("mod_manager.storage.load_config", side_effect=lambda: self.window.cfg),
+            patch("mod_manager.install_transaction.mklink", return_value=(False, "You do not have sufficient privilege")),
             patch("mod_manager.mods.mark_mods_managed"),
             patch("mod_manager.presets.mark_preset_managed"),
             patch("mod_manager.presets.load_presets", return_value={"core": [self.mod.name]}),
@@ -46,7 +53,15 @@ class ErrorHistoryGuiTests(WindowTestCase):
             self.addCleanup(patcher.stop)
 
     def install(self):
-        self.window._toggle_selected_indexes([1])
+        with storage_policy(config=self.window.cfg):
+            self.window._toggle_selected_indexes([1])
+
+    def install_managed_copy(self):
+        self.window.cfg["install_mode"] = "copy"
+        self.mod.copy_install = True
+        with storage_policy(config=self.window.cfg):
+            self.assertEqual(apply_mod(self.mod), (True, "OK"))
+        self.mod.installed = True
 
     def test_link_error_is_visible_in_clickable_status_and_full_details(self):
         self.assertEqual(self.window.errors.button.text(), "Errors: 0")
@@ -74,8 +89,10 @@ class ErrorHistoryGuiTests(WindowTestCase):
         self.install()
         self.assertEqual(dialog.content.table.model().rowCount(), 2)
         dialog.close()
-        with patch("mod_manager.mods.mklink", return_value=(True, "OK")):
-            self.install()
+        self.window.cfg["install_mode"] = "copy"
+        self.mod.copy_install = True
+        self.install()
+        self.assertEqual(self.mod.dest.read_bytes(), self.mod.src.read_bytes())
         self.assertEqual(self.window.errors.button.text(), "Errors: 2")
         self.window._set_status("Settings saved")
         self.assertTrue(self.window.errors.button.isVisibleTo(self.window.statusBar()))
@@ -83,15 +100,26 @@ class ErrorHistoryGuiTests(WindowTestCase):
         self.assertIs(self.window.errors.dialog, dialog)
         self.assertEqual(dialog.content.table.model().rowCount(), 2)
 
-    def test_every_failed_group_member_gets_its_own_row(self):
+    def test_group_staging_failure_records_the_failed_member_and_publishes_nothing(self):
         self.mod.files = tuple(
             ModFile(self.source / f"Weapon{suffix}", self.destination / f"Weapon{suffix}", False)
             for suffix in (".pak", ".utoc", ".ucas")
         )
-        with patch("mod_manager.mods.mklink", side_effect=[
-            (True, "OK"), (False, "UTOC denied"), (False, "UCAS locked"),
-        ]):
-            self.install()
+        for member in self.mod.files:
+            member.src.write_text(member.src.name, encoding="utf-8")
+        self.window.cfg["install_mode"] = "copy"
+        self.mod.copy_install = True
+        for suffix, message in ((".utoc", "UTOC denied"), (".ucas", "UCAS locked")):
+            def stage(source, destination):
+                if source.suffix == suffix:
+                    return False, message
+                destination.write_bytes(source.read_bytes())
+                return True, "OK"
+
+            with patch("mod_manager.install_transaction.copy_path", side_effect=stage):
+                self.install()
+            self.assertTrue(all(member.src.read_text(encoding="utf-8") == member.src.name for member in self.mod.files))
+            self.assertTrue(all(not member.dest.exists() for member in self.mod.files))
         self.assertEqual(self.window.errors.button.text(), "Errors: 2")
         self.window.errors.button.click()
         content = self.window.errors.dialog.content
@@ -116,28 +144,36 @@ class ErrorHistoryGuiTests(WindowTestCase):
         self.assertIn("sufficient privilege", entry.message)
 
     def test_uninstall_and_broken_cleanup_accumulate_errors(self):
-        self.mod.installed = True
-        self.mod.dest.write_text("installed", encoding="utf-8")
-        with patch("mod_manager.mods.unlink_path", return_value=(False, "File locked")):
+        self.install_managed_copy()
+        broken = replace(self.mod, src=self.source / "missing.pak", dest=self.destination / "missing.pak",
+                         broken_link=True)
+        with patch("mod_manager.install_transaction._move_no_replace", side_effect=PermissionError("File locked")):
             self.install()
-            self.window.current_broken = self.mods
+        self.window.current_broken = [broken]
+        with patch("mod_manager.mods.is_link_to", return_value=True), patch(
+            "mod_manager.mods.unlink_broken_link", return_value=(False, "Broken link locked"),
+        ) as unlink:
             self.window._remove_all_broken()
+        unlink.assert_called_once_with(broken.dest)
         self.assertEqual(self.window.errors.button.text(), "Errors: 2")
-        self.assertEqual([entry.action for entry in self.window.errors.model.entries], ["uninstalled"] * 2)
+        first, second = self.window.errors.model.entries
+        self.assertEqual((first.action, first.failure.dest, first.message), ("uninstalled", self.mod.dest, "File locked"))
+        self.assertEqual((second.action, second.failure.dest, second.message), ("uninstalled", broken.dest, "Broken link locked"))
         self.assertTrue(self.mod.src.exists())
         self.assertTrue(self.mod.dest.exists())
 
     def test_preset_uninstall_and_page_uninstall_keep_details(self):
-        self.mod.installed = True
-        self.mod.dest.write_text("installed", encoding="utf-8")
+        self.install_managed_copy()
         self.window.presets_table.selectRow(0)
-        with patch("mod_manager.mods.unlink_path", return_value=(False, "Cannot remove link")), patch(
-            "mod_manager.ui.app.list_installed_mods", return_value=self.mods
-        ), patch("mod_manager.mods.mods_view", return_value=(self.mods, self.mods, 1, 1, {})):
+        with storage_policy(config=self.window.cfg), patch(
+            "mod_manager.install_transaction._move_no_replace", side_effect=PermissionError("Cannot remove deployment"),
+        ):
             self.window._toggle_selected_presets()
             self.window._uninstall_page()
         self.assertEqual(self.window.errors.model.rowCount(), 2)
-        self.assertTrue(all(entry.message == "Cannot remove link" for entry in self.window.errors.model.entries))
+        for entry in self.window.errors.model.entries:
+            self.assertEqual((entry.action, entry.failure.dest, entry.message),
+                             ("uninstalled", self.mod.dest, "Cannot remove deployment"))
 
     def test_missing_preset_mod_and_unexpected_operation_failure_have_context(self):
         with patch("mod_manager.preset_plan.load_presets", return_value={"core": ["missing.pak"]}):
@@ -146,7 +182,7 @@ class ErrorHistoryGuiTests(WindowTestCase):
         first = self.window.errors.model.entries[0]
         self.assertEqual(first.mod, "missing.pak")
         self.assertIsNone(first.failure)
-        with patch("mod_manager.mods.mklink", side_effect=OSError("Backend unavailable")):
+        with patch("mod_manager.ui.app.change_mods", side_effect=RuntimeError("Backend unavailable")):
             self.install()
         second = self.window.errors.model.entries[1]
         self.assertEqual(second.message, "Backend unavailable")

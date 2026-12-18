@@ -74,7 +74,9 @@ def validate_journal(cfg, journal, data):
             raise ValueError(t("rename_invalid"))
     for index, value in enumerate(data["destinations"]):
         old, new, backup = (Path(value[key]) for key in ("old", "new", "backup"))
-        if (old.parent.resolve() not in games or new.parent != old.parent
+        parent = old.parent.resolve()
+        if (not old.is_absolute() or not any(parent.is_relative_to(game) for game in games)
+                or new.parent != old.parent
                 or backup != old.with_name(f".mod-rename-{identifier}-backup-{index}")
                 or not Path(value["source"]).parent.resolve().is_relative_to(root)):
             raise ValueError(t("rename_invalid"))

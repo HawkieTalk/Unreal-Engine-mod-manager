@@ -221,21 +221,26 @@ class CopyRecoveryTests(CliEnvironment, unittest.TestCase):
         self.assertEqual((self.game / "a.pak").read_text(encoding="utf-8"), "external")
         self.assertTrue((self.game / "b.pak").exists())
 
-    def test_overwrite_is_a_separate_confirmation(self):
+    def test_copy_recovery_uses_conflict_decisions_after_method_confirmation(self):
         initial = self.failed_install()
         (self.game / "a.pak").write_text("external", encoding="utf-8")
         before = self.snapshot()
-        with patch("mod_manager.cli_menu_io.ask_yes_no", side_effect=[True, False]) as ask, patch("sys.stderr", io.StringIO()), patch("sys.stdout", io.StringIO()):
+        with patch("mod_manager.cli_menu_io.ask_yes_no", return_value=True) as ask, patch(
+            "mod_manager.cli_menu_io.choose_conflicts", return_value=None,
+        ) as choose, patch("sys.stderr", io.StringIO()), patch("sys.stdout", io.StringIO()):
             self.assertIs(recover_links(self.loaded, initial, ()), initial)
-        self.assertEqual(ask.call_count, 2)
+        ask.assert_called_once()
+        choose.assert_called_once()
         self.assertEqual(self.snapshot(), before)
 
     def test_confirmed_overwrite_replaces_only_failed_destinations(self):
         initial = self.failed_install()
         (self.game / "a.pak").write_text("external", encoding="utf-8")
-        with patch("mod_manager.cli_menu_io.ask_yes_no", return_value=True), patch("sys.stderr", io.StringIO()), patch("sys.stdout", io.StringIO()):
+        with patch("mod_manager.cli_menu_io.ask_yes_no", return_value=True), patch(
+            "mod_manager.cli_menu_io.choose_conflicts", side_effect=lambda conflicts: {item: "replace" for item in conflicts},
+        ), patch("sys.stderr", io.StringIO()), patch("sys.stdout", io.StringIO()):
             result = recover_links(self.loaded, initial, ())
-        self.assertEqual(result.errors, 0)
+        self.assertEqual(result.errors, 0, result.items)
         self.assertEqual((self.game / "a.pak").read_bytes(), (self.source / "a.pak").read_bytes())
 
     def test_retry_failure_is_reported_without_marking_success(self):
@@ -267,7 +272,8 @@ class CopyRecoveryTests(CliEnvironment, unittest.TestCase):
         self.assertEqual(len(list(self.game.iterdir())), 2)
 
     def test_mixed_toggle_does_not_reinstall_a_successfully_removed_mod(self):
-        (self.game / "a.pak").write_text("installed", encoding="utf-8")
+        with patch("mod_manager.links.supports_links", return_value=None):
+            self.assertEqual(change_mods([next(mod for mod in discover_mods(self.loaded) if mod.name == "a.pak")], "install").errors, 0)
         with patch("mod_manager.links.supports_links", return_value=False), patch(
             "mod_manager.cli_menu_io.ask_yes_no", return_value=True,
         ), patch("sys.stdout", io.StringIO()), patch("sys.stderr", io.StringIO()):
@@ -276,6 +282,24 @@ class CopyRecoveryTests(CliEnvironment, unittest.TestCase):
         self.assertFalse((self.game / "a.pak").exists())
         self.assertTrue((self.game / "b.pak").exists())
         self.assertEqual((self.source / "a.pak").read_text(encoding="utf-8"), "a.pak")
+
+    def test_grouped_retry_retries_the_whole_failed_mod(self):
+        self.cfg["game_profiles"][0]["mod_group_extensions"] = ".pak,.utoc"
+        self.write_config()
+        self.loaded = load_config()
+        self.add_mods("weapon.pak", "weapon.utoc")
+        initial = self.failed_install()
+        failed, = [item for item in initial.items if item.name == "weapon.pak" and not item.success]
+        self.assertIsNotNone(failed.mod)
+        self.assertEqual({member.src.name for member in failed.mod.install_files}, {"weapon.pak", "weapon.utoc"})
+
+        with patch("mod_manager.cli_menu_io.ask_yes_no", return_value=True), patch("sys.stderr", io.StringIO()):
+            result = recover_links(self.loaded, OperationResult((failed,)), ())
+
+        self.assertEqual(result.errors, 0)
+        self.assertEqual({path.name for path in self.game.iterdir()}, {"weapon.pak", "weapon.utoc"})
+        self.assertEqual((self.game / "weapon.pak").read_text(encoding="utf-8"), "weapon.pak")
+        self.assertEqual((self.game / "weapon.utoc").read_text(encoding="utf-8"), "weapon.utoc")
 
     def test_folder_fallback_and_uninstall_preserve_the_source_tree(self):
         folder = self.source / "Folder"

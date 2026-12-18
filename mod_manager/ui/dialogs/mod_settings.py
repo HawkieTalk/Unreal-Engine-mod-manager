@@ -8,7 +8,8 @@ from ...custom_mod_settings import ModInstallSettings, validate_mod_settings
 from ...i18n import t
 from ...models import ModItem
 from ...settings_schema import (
-    MOD_SETTINGS_DISPLAY_NAME_FIELD, MOD_SETTINGS_FOLDER_FIELD, MOD_SETTINGS_METHOD_FIELD, MOD_SETTINGS_MODE_FIELD,
+    MOD_SETTINGS_DISPLAY_NAME_FIELD, MOD_SETTINGS_FOLDER_FIELD, MOD_SETTINGS_LAYOUT_FIELD,
+    MOD_SETTINGS_METHOD_FIELD, MOD_SETTINGS_MODE_FIELD,
 )
 from ..theme import tokens
 from ..widgets.buttons import text_button
@@ -51,7 +52,11 @@ class ModSettingsDialog(QtWidgets.QDialog):
             MOD_SETTINGS_METHOD_FIELD, current.install_mode or cfg.get("install_mode", "link"),
         )
         self.install_mode.setAccessibleName(MOD_SETTINGS_METHOD_FIELD.label)
-        for spec in (MOD_SETTINGS_FOLDER_FIELD, MOD_SETTINGS_METHOD_FIELD):
+        self.layout_control = self.form.add_spec(MOD_SETTINGS_LAYOUT_FIELD, current.layout)
+        self.layout_control.setAccessibleName(MOD_SETTINGS_LAYOUT_FIELD.label)
+        self._source_is_folder = mod.src.is_dir()
+        self.form.rows[MOD_SETTINGS_LAYOUT_FIELD.key].setVisible(self._source_is_folder)
+        for spec in (MOD_SETTINGS_FOLDER_FIELD, MOD_SETTINGS_METHOD_FIELD, MOD_SETTINGS_LAYOUT_FIELD):
             self.form.rows[spec.key].setEnabled(not self._locked)
         self._fields_panel = CoveredPanel(fields, mode_spec.choice_labels[0], "settings", self)
         self._mode_message = QtWidgets.QLabel(self)
@@ -88,6 +93,7 @@ class ModSettingsDialog(QtWidgets.QDialog):
             folder=values[MOD_SETTINGS_FOLDER_FIELD.key].strip(),
             install_mode=values[MOD_SETTINGS_METHOD_FIELD.key],
             display_name=values[MOD_SETTINGS_DISPLAY_NAME_FIELD.key].strip(),
+            layout=values[MOD_SETTINGS_LAYOUT_FIELD.key],
         )
 
     def _set_mode(self, mode: str) -> None:
@@ -120,6 +126,8 @@ class ModSettingsDialog(QtWidgets.QDialog):
         if not self._may_save:
             return
         try:
+            if self.settings.layout == "contents" and not self._source_is_folder:
+                raise ValueError(t("custom_mod_invalid_settings"))
             validate_mod_settings(self.cfg, self.settings)
         except (OSError, ValueError) as error:
             self._validation_message.setText(str(error))

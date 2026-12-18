@@ -4,6 +4,10 @@ from .i18n import t
 
 from copy import deepcopy
 from dataclasses import dataclass, field, replace
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from .install_conflicts import InstallDecisions
 
 from .link_recovery import PROFILE_KEYS
 from .models import ModItem, OperationItem, OperationResult
@@ -68,9 +72,15 @@ def validate_preset_plan(plan: PresetPlan, cfg: dict | None = None) -> None:
         raise ValueError(t("preset_changed"))
 
 
-def execute_preset_plan(plan: PresetPlan, overwrite: bool = False) -> OperationResult:
+def execute_preset_plan(
+    plan: PresetPlan, overwrite: bool = False, *, decisions: InstallDecisions | None = None,
+) -> OperationResult:
     validate_preset_plan(plan)
     results = []
+    installed = {}
+    for change in plan.changes:
+        if change.mod is not None:
+            installed.setdefault(change.name, change.mod.installed)
     for preset, members in plan.definitions:
         changes = [change for change in plan.changes if change.preset == preset]
         work = [change.mod for change in changes if change.mod is not None and change.action in ("install", "uninstall")]
@@ -80,9 +90,16 @@ def execute_preset_plan(plan: PresetPlan, overwrite: bool = False) -> OperationR
                 if change.action == "missing":
                     items.append(OperationItem(change.name, "missing", False, t('not_in_source')))
             if work:
-                items.extend(change_mods(work, action=action, overwrite=overwrite).items)
+                options = {"decisions": decisions} if decisions is not None else {}
+                items.extend(change_mods(work, action=action, overwrite=overwrite, **options).items)
             results.extend(items)
-            if members is not None and not any(not item.success for item in items):
+            for item in items:
+                if item.success and item.action in ("installed", "uninstalled"):
+                    installed[item.name] = item.action == "installed"
+            if members is not None and all(
+                item.success and item.action in ("installed", "uninstalled") for item in items
+            ):
                 state = "deactivated" if any(change.action == "uninstall" for change in changes) else "applied"
-                mark_preset_managed(preset, state)
+                if state == "deactivated" or all(installed.get(name, False) for name in members):
+                    mark_preset_managed(preset, state)
     return OperationResult(tuple(results))

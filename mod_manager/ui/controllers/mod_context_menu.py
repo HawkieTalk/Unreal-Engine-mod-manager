@@ -117,7 +117,7 @@ class ModContextMenu(QtCore.QObject):
     ) -> None:
         window = self.window
         mods = [mod for mod in window.current_mods_shown if mod.name in names]
-        if any(not mod.has_installation for mod in mods):
+        if any(not mod.installed for mod in mods):
             self._action(menu, names, "install", t('install_action'), "install", window._install_selected_mods)
         if any(mod.has_installation for mod in mods):
             self._action(menu, names, "uninstall", t('uninstall_action'), "uninstall", window._uninstall_selected_mods)

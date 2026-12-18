@@ -1,24 +1,19 @@
 from __future__ import annotations
 
-import tempfile
 import unittest
-from pathlib import Path
 from unittest.mock import patch
 
+from mod_manager import install_transaction
 from mod_manager.models import ModFile, ModItem
 from mod_manager.mods import apply_mods_batch, apply_mods_batch_result, change_mods, deactivate_mod_result
 from mod_manager.presets import apply_preset, toggle_presets_by_names, toggle_presets_result
+from tests.cli_support import CliEnvironment
 
 
-class OperationErrorTests(unittest.TestCase):
+class OperationErrorTests(CliEnvironment, unittest.TestCase):
     def setUp(self):
-        temporary = tempfile.TemporaryDirectory()
-        self.addCleanup(temporary.cleanup)
-        self.root = Path(temporary.name)
-        self.source = self.root / "source"
-        self.destination = self.root / "game"
-        self.source.mkdir()
-        self.destination.mkdir()
+        super().setUp()
+        self.destination = self.game
         self.members = tuple(
             ModFile(self.source / f"Weapon{suffix}", self.destination / f"Weapon{suffix}", False)
             for suffix in (".pak", ".utoc", ".ucas")
@@ -28,26 +23,25 @@ class OperationErrorTests(unittest.TestCase):
         self.mod = ModItem("Weapon.pak", self.members[0].src, self.members[0].dest,
                            False, False, self.members)
 
-    def test_link_failures_keep_every_member_path_and_original_message(self):
+    def test_link_failure_keeps_the_failed_member_path_and_publishes_nothing(self):
         def link(source, destination):
             if source.suffix == ".pak":
                 destination.write_text("installed payload", encoding="utf-8")
                 return True, "OK"
             return False, f"Access denied: {source.name}"
 
-        with patch("mod_manager.mods.is_windows", return_value=False), patch(
-            "mod_manager.mods.mklink", side_effect=link
+        with patch(
+            "mod_manager.install_transaction.mklink", side_effect=link
         ), patch("mod_manager.mods.mark_mods_managed") as managed:
             result = change_mods([self.mod], action="install")
 
         self.assertEqual(result.errors, 1)
         self.assertEqual([(error.src, error.dest) for error in result.items[0].failures],
-                         [(member.src, member.dest) for member in self.members[1:]])
+                         [(self.members[1].src, self.members[1].dest)])
         self.assertEqual([error.message for error in result.items[0].failures],
-                         ["Access denied: Weapon.utoc", "Access denied: Weapon.ucas"])
+                         ["Access denied: Weapon.utoc"])
         managed.assert_not_called()
-        self.assertTrue(self.members[0].dest.exists())
-        self.assertFalse(self.members[1].dest.exists())
+        self.assertTrue(all(not member.dest.exists() for member in self.members))
         for member in self.members:
             self.assertEqual(member.src.read_text(encoding="utf-8"), "source payload")
 
@@ -55,38 +49,42 @@ class OperationErrorTests(unittest.TestCase):
         self.mod.copy_install = True
         with patch("mod_manager.links.shutil.copy2", side_effect=PermissionError("File locked")):
             result = apply_mods_batch_result([self.mod])
-        self.assertEqual(len(result.items[0].failures), 3)
-        self.assertEqual(result.items[0].failures[2].dest, self.members[2].dest)
-        self.assertEqual(result.items[0].failures[2].message, "File locked")
+        self.assertEqual(len(result.items[0].failures), 1)
+        self.assertEqual(result.items[0].failures[0].dest, self.members[0].dest)
+        self.assertEqual(result.items[0].failures[0].message, "File locked")
         self.assertTrue(all(member.src.exists() for member in self.members))
 
-    def test_uninstall_keeps_every_failed_member_and_source(self):
+    def test_failed_uninstall_restores_all_members_and_keeps_sources(self):
         self.mod.copy_install = True
-        for member in self.members:
-            member.dest.write_text("installed", encoding="utf-8")
-        with patch("mod_manager.links.Path.unlink", side_effect=PermissionError("File in use")):
+        self.assertTrue(apply_mods_batch_result([self.mod]).items[0].success)
+        original = install_transaction._move_no_replace
+
+        def move(source, destination):
+            if source == self.members[1].dest:
+                raise PermissionError("File in use")
+            original(source, destination)
+
+        with patch("mod_manager.install_transaction._move_no_replace", side_effect=move):
             result = deactivate_mod_result(self.mod)
         self.assertFalse(result.success)
-        self.assertEqual([error.dest for error in result.failures], [member.dest for member in self.members])
+        self.assertIn("File in use", result.message)
         self.assertTrue(all(member.dest.exists() and member.src.exists() for member in self.members))
 
     def test_legacy_batch_result_still_returns_the_first_failure(self):
-        with patch("mod_manager.mods._link_files", return_value=[
-            (True, "OK"), (False, "First error"), (False, "Second error"),
-        ]):
+        with patch("mod_manager.install_transaction.mklink", return_value=(False, "First error")):
             self.assertEqual(apply_mods_batch([self.mod]), [(False, "First error")])
 
     def test_preset_results_keep_file_failures_and_missing_mods(self):
         with patch("mod_manager.presets.load_presets", return_value={"core": [self.mod.name, "missing.pak"]}), patch(
             "mod_manager.presets.discover_mods", return_value=[self.mod]
-        ), patch("mod_manager.mods._link_files", return_value=[(False, "Denied")] * 3), patch(
+        ), patch("mod_manager.install_transaction.mklink", return_value=(False, "Denied")), patch(
             "mod_manager.presets.mark_preset_managed"
         ) as managed:
             summary, result = toggle_presets_result({}, ["core"], set())
         self.assertEqual(summary, "Installed: 0, Errors: 2")
         self.assertEqual(result.errors, 2)
         self.assertEqual(result.items[0].name, "missing.pak")
-        self.assertEqual(result.items[1].failures[1].src, self.members[1].src)
+        self.assertEqual(result.items[1].failures[0].src, self.members[0].src)
         managed.assert_not_called()
 
     def test_successful_preset_keeps_legacy_return_types_and_metadata(self):

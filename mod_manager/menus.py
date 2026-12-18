@@ -16,7 +16,6 @@ from .storage import load_config, save_config
 from .storage_policy import storage_policy
 
 _ask_yes_no = console.ask_yes_no
-_confirm_overwrite = console.confirm_overwrite
 
 
 def _prompt_game_profile(existing: dict | None = None) -> dict | None:

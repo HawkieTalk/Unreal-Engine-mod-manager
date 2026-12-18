@@ -2,7 +2,6 @@ from __future__ import annotations
 
 from datetime import datetime
 from copy import deepcopy
-from dataclasses import replace
 from pathlib import Path
 from typing import Callable, List
 
@@ -13,6 +12,7 @@ from app_paths import APP_NAME, APP_VERSION
 from ..folder_actions import ensure_paths, select_in_explorer
 from ..dragdrop import clipboard_has_files, read_clipboard_paths
 from ..imports import ignored_file, regular_import_tasks
+from ..install_conflicts import InstallConflict, plan_install_conflicts
 from ..models import ModItem, OperationResult
 from ..renames import pending_renames, recover_renames
 from .controllers.mod_settings_controller import ModSettingsController
@@ -33,7 +33,6 @@ from ..mods import (
     change_mods,
     change_mods_page,
     deactivate_mod_result,
-    existing_targets,
     is_copy_install,
     is_image_file,
     is_mod_file,
@@ -42,7 +41,6 @@ from ..mods import (
     mod_image_path,
     mods_by_indexes,
     mods_records,
-    overwrite_message,
     mods_view,
     remove_label_from_mods,
     remove_favorites_from_mods,
@@ -120,8 +118,6 @@ from .view_modes import (
     sort_key_for_column,
 )
 
-OVERWRITE_TITLE = t('overwrite_files')
-OVERWRITE_QUESTION = t('message_replace_them')
 
 
 class _Var:
@@ -1024,7 +1020,8 @@ class ModManagerGui(QtWidgets.QMainWindow):
         pending = self.runner.pending_mods
         for key, mods, installed in (("install_selected", selected, False), ("uninstall_selected", selected, True),
                                      ("install_page", self.current_mods_shown, False), ("uninstall_page", self.current_mods_shown, True)):
-            count = sum(mod.has_installation == installed and mod.name not in pending for mod in mods)
+            count = sum((mod.has_installation if installed else not mod.installed) and mod.name not in pending
+                        for mod in mods)
             button = self.mods_actions.button(key)
             button.setText(t(key, count=count))
             button.setEnabled(not self.operation_blocked and count > 0)
@@ -1206,12 +1203,12 @@ class ModManagerGui(QtWidgets.QMainWindow):
         return button
 
     def _detail_state_button(self, mod: ModItem) -> QtWidgets.QPushButton:
-        action = "uninstall" if mod.has_installation else "install"
+        action = "uninstall" if mod.installed else "install"
         index = self.current_mods_shown.index(mod) + 1 if mod in self.current_mods_shown else 1
         button = text_button(
             _sys_str(action),
             t('value0_this_mod', value0=f'{action.capitalize()}'),
-            lambda i=index: self._toggle_selected_indexes([i]),
+            lambda i=index: self._toggle_selected_indexes([i], action),
             icon_name=action,
         )
         return button
@@ -1255,37 +1252,33 @@ class ModManagerGui(QtWidgets.QMainWindow):
         self.workspace.labels_list.setEnabled(enabled)
         self.label_filter_box.setEnabled(enabled)
 
-    def _confirm_overwrite(self, mods: list) -> bool:
-        """Ask before a copy install replaces files that are already in the game mods folder."""
-        names = existing_targets(mods)
-        if not names:
-            return True
-        question = OVERWRITE_QUESTION.format(message=overwrite_message(names))
-        return prompts.ask_yes_no(self, OVERWRITE_TITLE, question)
-
-    def _overwrite_preflight(self, mods, approved):
-        current = [replace(mod, copy_install=is_copy_install(self.cfg))
-                   if mod.custom_settings.mode == "automatic" else mod for mod in mods]
-        return not (set(existing_targets(current)) - approved) or self._confirm_overwrite(current)
+    def _choose_install_conflicts(self, mods) -> dict[InstallConflict, str] | None:
+        decisions = {}
+        for conflict in plan_install_conflicts(mods):
+            choice = prompts.choose_install_conflict(self, conflict)
+            if choice == "cancel":
+                return None
+            decisions[conflict] = choice
+        return decisions
 
     def _selected_mod_rows_for_state(self, installed: bool) -> list[int]:
         rows = self._selected_rows(self._current_mod_view())
         return [row + 1 for row in rows if row < len(self.current_mods_shown)
-                and self.current_mods_shown[row].has_installation == installed
+                and (self.current_mods_shown[row].has_installation if installed else not self.current_mods_shown[row].installed)
                 and self.current_mods_shown[row].name not in self.runner.pending_mods]
 
-    def _toggle_selected_indexes(self, indexes: list[int]) -> None:
+    def _toggle_selected_indexes(self, indexes: list[int], action: str = "toggle") -> None:
         if not indexes or self.operation_blocked:
             return
         selected = mods_by_indexes(self.current_mods_shown, indexes)
         selected = [mod for mod in selected if mod.name not in self.runner.pending_mods]
         if not selected:
             return
-        pending = [mod for mod in selected if not mod.has_installation]
-        if not self._confirm_overwrite(pending):
+        pending = [mod for mod in selected if not mod.installed and action != "uninstall"]
+        decisions = self._choose_install_conflicts(pending)
+        if decisions is None:
             return
         names = [m.name for m in selected]
-        approved = set(existing_targets(pending))
 
         def done(result):
             self._set_status(result.summary())
@@ -1294,17 +1287,16 @@ class ModManagerGui(QtWidgets.QMainWindow):
 
         self.errors.run(
             t('updating_selected_mods'),
-            lambda: change_mods(selected, overwrite=True),
+            lambda: change_mods(selected, action=action, decisions=decisions),
             done,
             mod_names=tuple(names),
-            prepare=lambda: self._overwrite_preflight(pending, approved),
         )
 
     def _install_selected_mods(self) -> None:
-        self._toggle_selected_indexes(self._selected_mod_rows_for_state(False))
+        self._toggle_selected_indexes(self._selected_mod_rows_for_state(False), "install")
 
     def _uninstall_selected_mods(self) -> None:
-        self._toggle_selected_indexes(self._selected_mod_rows_for_state(True))
+        self._toggle_selected_indexes(self._selected_mod_rows_for_state(True), "uninstall")
 
     def _refresh_multi_detail(self, mods: list) -> None:
         self._clear_detail()
@@ -1647,24 +1639,32 @@ class ModManagerGui(QtWidgets.QMainWindow):
             return
         page, label_filter, search, order = self._view_args()
         targets = tuple(mod for mod in self.current_mods_shown
-                        if not mod.has_installation and mod.name not in self.runner.pending_mods)
-        if not targets or not self._confirm_overwrite(list(targets)):
+                        if not mod.installed and mod.name not in self.runner.pending_mods)
+        if not targets:
             return
-        approved = set(existing_targets(list(targets)))
+        decisions = self._choose_install_conflicts(targets)
+        if decisions is None:
+            return
 
         def done(result):
             target_page, operation = result
             total = len(operation.items)
-            self._set_status(t('installed_value0_value1_on_page_value2_errors_value3', value0=f'{total - operation.errors}', value1=f'{total}', value2=f'{target_page}', value3=f'{operation.errors}'))
+            installed = sum(item.action == "installed" and item.success for item in operation.items)
+            status = t('installed_value0_value1_on_page_value2_errors_value3', value0=f'{installed}', value1=f'{total}', value2=f'{target_page}', value3=f'{operation.errors}')
+            incomplete = OperationResult(tuple(item for item in operation.items if item.action in {"partial", "skipped"}))
+            self._set_status(f"{status} {incomplete.summary()}" if incomplete.items else status)
             self.refresh_mods()
             self.refresh_presets()
 
         favorite_only = self.filters.mode == "favorite"
-        view_args = (deepcopy(self.cfg), page, label_filter, search, order, favorite_only, True)
+        view_args = (deepcopy(self.cfg), page, label_filter, search, order, favorite_only)
         state_filter = self.filters.state
-        self.errors.run(t('installing_mods'), lambda: change_mods_page(*view_args, state_filter=state_filter, targets=targets),
-                        done, mod_names=tuple(mod.name for mod in targets),
-                        prepare=lambda: self._overwrite_preflight(list(targets), approved))
+        self.errors.run(
+            t('installing_mods'),
+            lambda: change_mods_page(*view_args, state_filter=state_filter, targets=targets, decisions=decisions),
+            done,
+            mod_names=tuple(mod.name for mod in targets),
+        )
 
     def _uninstall_page(self) -> None:
         if self.operation_blocked:
@@ -1782,17 +1782,17 @@ class ModManagerGui(QtWidgets.QMainWindow):
                 break
             plan = current
             self._set_status(t("preset_changed"))
-        if not self._confirm_overwrite([change.mod for change in plan.changes if change.action == "install"]):
-            return
         installing = [change.mod for change in plan.changes if change.action == "install"]
-        approved = set(existing_targets(installing))
+        decisions = self._choose_install_conflicts(installing)
+        if decisions is None:
+            return
 
         def prepare():
             validate_preset_plan(plan, self.cfg)
-            return self._overwrite_preflight(installing, approved)
+            return True
 
         def work():
-            return "", execute_preset_plan(plan, True)
+            return "", execute_preset_plan(plan, decisions=decisions)
 
         def done(result):
             message, _operation = result

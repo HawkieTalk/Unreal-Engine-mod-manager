@@ -6,9 +6,11 @@ from pathlib import Path
 from unittest.mock import patch
 
 from mod_manager.artwork import ARTWORK_SUFFIX, read_artwork
+from mod_manager.install_conflicts import plan_install_conflicts
 from mod_manager.models import ModItem
 from mod_manager.mods import (
     append_mod_image,
+    apply_mods_batch_result,
     discover_mods,
     import_mod_image,
     is_mod_file,
@@ -19,6 +21,7 @@ from mod_manager.mods import (
     parse_group_extensions,
     replace_mod_cover,
 )
+from tests.cli_support import CliEnvironment
 
 
 class ParseExtensionsTests(unittest.TestCase):
@@ -245,18 +248,13 @@ class DiscoverModsTests(unittest.TestCase):
         self.assertTrue(is_mod_file(folder, cfg_with_folders))
 
 
-class GroupedModTests(unittest.TestCase):
+class GroupedModTests(CliEnvironment, unittest.TestCase):
     GROUP = ".pak,.utoc,.ucas"
 
     def setUp(self) -> None:
-        self.tmp = tempfile.TemporaryDirectory()
-        self.src = Path(self.tmp.name) / "source"
-        self.dst = Path(self.tmp.name) / "game"
-        self.src.mkdir()
-        self.dst.mkdir()
-
-    def tearDown(self) -> None:
-        self.tmp.cleanup()
+        super().setUp()
+        self.src = self.source
+        self.dst = self.game
 
     def _cfg(self, **overrides) -> dict:
         cfg = {
@@ -295,15 +293,21 @@ class GroupedModTests(unittest.TestCase):
         self.assertEqual([item.name for item in items], ["Weapon.ucas"])
         self.assertEqual(items[0].src, self.src / "Weapon.ucas")
 
-    def test_a_group_counts_as_installed_only_when_every_member_is_present(self):
+    def test_a_group_counts_as_installed_only_when_every_member_is_owned(self):
         self._touch_group(self.src, "Weapon")
-        (self.dst / "Weapon.pak").touch()
-        (self.dst / "Weapon.utoc").touch()
+        self._touch_group(self.dst, "Weapon")
+        cfg = self._cfg(install_mode="copy")
+        (mod,) = discover_mods(cfg)
+        self.assertFalse(mod.has_installation)
+        conflicts = plan_install_conflicts([mod])
+        self.assertEqual(len(conflicts), 3)
 
-        self.assertFalse(discover_mods(self._cfg())[0].installed)
+        result = apply_mods_batch_result([mod], decisions={conflict: "replace" for conflict in conflicts})
+        self.assertTrue(result.items[0].success)
+        self.assertTrue(discover_mods(cfg)[0].installed)
 
-        (self.dst / "Weapon.ucas").touch()
-        self.assertTrue(discover_mods(self._cfg())[0].installed)
+        (self.dst / "Weapon.ucas").unlink()
+        self.assertTrue(discover_mods(cfg)[0].partially_installed)
 
     def test_files_outside_the_grouped_list_stay_separate_mods(self):
         self._touch_group(self.src, "Weapon")

@@ -11,6 +11,7 @@ from mod_manager.artwork import ARTWORK_SUFFIX, read_artwork
 from mod_manager.import_registry import directory_mods, register_directory_mod
 from mod_manager.labels import LabelDefinition, LabelState
 from mod_manager.mods import append_mod_image, discover_mods, import_mod_image, mod_image_path, mod_image_paths
+from mod_manager.mods import change_mods
 from mod_manager.renames import rename_mod
 from mod_manager.storage_policy import storage_policy
 from mod_manager.trash import (
@@ -42,8 +43,8 @@ class TrashTests(CliEnvironment, unittest.TestCase):
         art = self.source / "images" / "sample.pak.png"
         art.parent.mkdir()
         art.write_bytes(b"synthetic-artwork")
-        (self.game / "sample.pak").write_bytes(b"sample.pak")
         with storage_policy(config=self.cfg):
+            self.assertEqual(change_mods(self.mods(), "install").errors, 0)
             storage.save_label_state(LabelState({"Test": LabelDefinition()}, {"sample.pak": ["Test"]}))
             storage.update_favorites(self.cfg, ["sample.pak"], True)
             storage.save_presets({"core": ["sample.pak"]})
@@ -169,13 +170,21 @@ class TrashTests(CliEnvironment, unittest.TestCase):
 
     def test_uninstall_failure_keeps_the_source_out_of_trash(self):
         self.add_mods("sample.pak")
-        (self.game / "sample.pak").write_bytes(b"installed")
-        with patch("mod_manager.mods.remove_path", return_value=(False, "synthetic locked destination")):
+        with storage_policy(config=self.cfg):
+            self.assertEqual(change_mods(self.mods(), "install").errors, 0)
+        with patch("mod_manager.install_transaction._move_no_replace", side_effect=PermissionError("synthetic locked destination")):
             with self.assertRaises(OSError):
                 trash_mod(self.cfg, self.mods()[0], self.now)
         self.assertTrue((self.source / "sample.pak").is_file())
         self.assertTrue((self.game / "sample.pak").is_file())
         self.assertEqual(list_entries(self.cfg), [])
+
+    def test_trashing_mod_keeps_an_unverified_game_file_even_when_the_name_matches(self):
+        self.add_mods("sample.pak")
+        (self.game / "sample.pak").write_bytes(b"external")
+        trash_mod(self.cfg, self.mods()[0], self.now)
+        self.assertEqual((self.game / "sample.pak").read_bytes(), b"external")
+        self.assertFalse((self.source / "sample.pak").exists())
 
     def test_restore_metadata_failure_returns_files_to_trash(self):
         self.add_mods("sample.pak")

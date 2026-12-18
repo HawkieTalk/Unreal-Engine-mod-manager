@@ -7,12 +7,14 @@ from pathlib import Path
 from uuid import uuid4
 
 from . import storage
+from .archive_backend import safe_relative_path
 from .custom_mod_settings import (
-    CUSTOM_INSTALL_KEY, imported_mod_key, mod_settings_identity, owned_install_files, remap_custom_import,
+    CUSTOM_INSTALL_KEY, imported_mod_key, is_link_to, mod_settings_identity, owned_install_files, remap_custom_import,
     validate_custom_destination,
 )
 from .i18n import t
 from .import_registry import _registry_path, _source_key
+from .install_manifest import DEPLOYMENT_KEY, active_receipt, path_key, path_token, receipt_binding, receipt_files, uses_contents
 from .links import mklink, unlink_path
 from .mod_artwork import GALLERY_DIRECTORY, IMAGES_DIRECTORY, MOD_PREVIEW_EXTENSIONS, gallery_directory
 from .models import ModItem
@@ -74,12 +76,37 @@ def _profiles(cfg: dict, root: Path):
 
 
 def _renamed_source(path: Path, moves):
+    resolved = path.parent.resolve() / path.name
     for old, new in moves:
-        if _key(path) == _key(old):
+        previous = old.parent.resolve() / old.name
+        if resolved == previous:
             return new
-        if old.is_dir() and path.is_relative_to(old):
-            return new / path.relative_to(old)
+        if old.is_dir() and resolved.is_relative_to(previous):
+            return new / resolved.relative_to(previous)
     return path
+
+
+def _rename_deployment(old: ModItem, new: ModItem, receipt: dict) -> dict:
+    sources = [(member.src.absolute(), updated.src.absolute())
+               for member, updated in zip(old.install_files, new.install_files)]
+    destinations = {member.dest.name: updated.dest.name
+                    for member, updated in zip(old.install_files, new.install_files)} if not uses_contents(old) else {}
+    for kind in ("files", "dirs"):
+        updated = {}
+        entries = receipt.get(kind, {})
+        if isinstance(entries, dict):
+            for relative, entry in entries.items():
+                if not isinstance(entry, dict) or not isinstance(entry.get("source"), str):
+                    continue
+                try:
+                    original = old.src.parent.absolute() / safe_relative_path(entry["source"])
+                    key = safe_relative_path(relative).as_posix()
+                    source = _renamed_source(original, sources).relative_to(new.src.parent.absolute())
+                except (TypeError, ValueError):
+                    continue
+                updated[destinations.get(key, key)] = {**entry, "source": source.as_posix()}
+        receipt[kind] = updated
+    return {**receipt, **receipt_binding(new)}
 
 
 def _rename_records(data: dict, cfg: dict, pairs):
@@ -111,6 +138,9 @@ def _rename_records(data: dict, cfg: dict, pairs):
                          if source in owned and source.dest.name in copies}
                 if moved:
                     entry["copies"] = moved
+            receipt = entry.pop(DEPLOYMENT_KEY, None)
+            if isinstance(receipt, dict) and active_receipt(old) == receipt:
+                entry[DEPLOYMENT_KEY] = _rename_deployment(old, new, receipt)
             identity = mod_settings_identity(cfg, new.src)
             if old.custom_mod_mode:
                 identity = imported_mod_key(cfg, identity)
@@ -181,16 +211,6 @@ def _write_journal(path, data):
     storage.save_json(path, data)
 
 
-def _assert_destination(path, source, cfg, records, name):
-    if not _exists(path):
-        return
-    if cfg.get("install_mode") == "copy":
-        if records.get(name, {}).get("state") != "installed":
-            raise FileExistsError(t("rename_conflict", path=str(path)))
-    elif not (path.is_symlink() or is_junction(path)) or not path.samefile(source):
-        raise FileExistsError(t("rename_conflict", path=str(path)))
-
-
 def _prepare(cfg, mod, name, identifier):
     root = Path(cfg["mods_source_dir"]).expanduser().resolve()
     moves = []
@@ -206,7 +226,6 @@ def _prepare(cfg, mod, name, identifier):
     destinations = {}
     for pinned in _profiles(cfg, root):
         with storage_policy(config=pinned):
-            records = storage.load_mod_records()
             pairs = []
             for old_mod in discover_mods(pinned):
                 sources = [_renamed_source(member.src.absolute(), moves) for member in old_mod.install_files]
@@ -221,23 +240,35 @@ def _prepare(cfg, mod, name, identifier):
                 new_mod = replace(old_mod, name=members[0].src.name, src=members[0].src, dest=members[0].dest,
                                   files=tuple(members) if old_mod.files else ())
                 pairs.append((old_mod, new_mod))
-                owned = set(owned_install_files(old_mod)) if custom else set()
-                for old, new in zip(old_mod.install_files, members):
+                verified = {member.dest.absolute() for member, created in receipt_files(old_mod) if not created}
+                owned = {member.dest.absolute() for member in owned_install_files(old_mod)} if custom else verified
+                if uses_contents(old_mod):
+                    updates = (
+                        (member, replace(member, src=_renamed_source(member.src.absolute(), moves)))
+                        for member, created in receipt_files(old_mod) if not created
+                    )
+                else:
+                    updates = zip(old_mod.install_files, members)
+                for old, new in updates:
                     if custom:
-                        if old not in owned:
+                        if old.dest.absolute() not in owned:
                             continue
                     elif not pinned.get("game_mods_dir") or not _exists(old.dest):
                         continue
                     game = directory.resolve()
                     if game.is_relative_to(root) or root.is_relative_to(game):
                         raise ValueError(t("rename_invalid"))
-                    if not custom:
-                        _assert_destination(old.dest, old.src, pinned, records, old_mod.name)
+                    actual = path_token(old.dest)
+                    if actual is None or old.dest.absolute() not in owned and not is_link_to(old.dest, old.src):
+                        raise FileExistsError(t("rename_conflict", path=str(old.dest)))
+                    copy = actual[2] != "link"
+                    if uses_contents(old_mod) and copy:
+                        continue
                     if _exists(new.dest) and _key(old.dest) != _key(new.dest):
                         raise FileExistsError(t("rename_conflict", path=str(new.dest)))
                     key = _key(old.dest)
                     value = {"old": str(old.dest.absolute()), "new": str(new.dest.absolute()), "source": str(new.src),
-                             "copy": old_mod.copy_install, "identity": _identity(old.dest)}
+                             "copy": copy, "identity": _identity(old.dest)}
                     if key in destinations and destinations[key] != value:
                         raise FileExistsError(t("rename_conflict", path=str(old.dest)))
                     destinations[key] = value
@@ -286,6 +317,43 @@ def _prepare(cfg, mod, name, identifier):
 def _restore_metadata(data):
     from .rename_journal import restore_metadata
     restore_metadata(data["metadata"])
+
+
+def _refresh_renamed_receipts(data: dict) -> None:
+    moved = {(path_key(Path(value["source"])), path_key(Path(value["new"]))): value
+             for value in data["destinations"]}
+    if not moved:
+        return
+    for snapshot in data["metadata"]:
+        if not isinstance(snapshot["after"], dict):
+            continue
+        for record in snapshot["after"].values():
+            entries = record.get(CUSTOM_INSTALL_KEY) if isinstance(record, dict) else None
+            if not isinstance(entries, dict):
+                continue
+            for entry in entries.values():
+                receipt = entry.get(DEPLOYMENT_KEY) if isinstance(entry, dict) else None
+                if not isinstance(receipt, dict) or not isinstance(receipt.get("files"), dict):
+                    continue
+                root = receipt.get("root")
+                source = receipt.get("source")
+                if not isinstance(root, str) or not isinstance(source, str):
+                    continue
+                for relative, member in receipt["files"].items():
+                    if not isinstance(member, dict) or not isinstance(member.get("source"), str):
+                        continue
+                    origin = Path(source).parent / member["source"]
+                    destination = Path(root) / relative
+                    move = moved.get((path_key(origin), path_key(destination)))
+                    if move is None:
+                        continue
+                    token = path_token(Path(move["new"]))
+                    previous = member.get("token")
+                    if token is not None and (
+                        (move["copy"] and isinstance(previous, list) and token[:5] == tuple(previous[:5]))
+                        or (not move["copy"] and is_link_to(Path(move["new"]), origin))
+                    ):
+                        member["token"] = list(token)
 
 
 def _cleanup(data):
@@ -367,6 +435,7 @@ def rename_mod(cfg: dict, mod: ModItem, new_name: str) -> RenameResult:
                     ok, message = mklink(Path(value["source"]), new)
                     if not ok:
                         raise OSError(message)
+            _refresh_renamed_receipts(data)
             for value in data["metadata"]:
                 path = Path(value["path"])
                 path.parent.mkdir(parents=True, exist_ok=True)

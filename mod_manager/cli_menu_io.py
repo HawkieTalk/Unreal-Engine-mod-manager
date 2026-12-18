@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import argparse
 import sys
+from datetime import datetime
 from functools import wraps
 
 from app_paths import APP_NAME, APP_VERSION
@@ -10,11 +11,11 @@ from .cli import run_cli, selected_items
 from .cli_menu_actions import completions, parse_action, print_actions
 from .cli_navigation import MenuNavigation, check_navigation
 from .cli_utils import parse_multi_choice, prompt as terminal_prompt, smart_prompt
+from .install_conflicts import InstallConflict, InstallDecisions, plan_install_conflicts
 from .link_recovery import (
     COPY_RECOVERY_QUESTION, copy_retry_mods, retry_copy_installations, save_copy_profile,
 )
 from .models import OperationResult
-from .mods import existing_targets, overwrite_message
 from .storage import active_game_profile
 from .storage_policy import storage_policy
 
@@ -64,7 +65,7 @@ def read_action(section: str) -> tuple[str, list[str]]:
 
 def execute(arguments: list[str]) -> int:
     try:
-        return run_cli(arguments, recover_links=recover_links)
+        return run_cli(arguments, recover_links=recover_links, choose_conflicts=choose_conflicts)
     except SystemExit as error:
         return int(error.code or 0)
 
@@ -79,14 +80,14 @@ def recover_links(cfg: dict, result: OperationResult, preset_names: tuple[str, .
     if not ask_yes_no(COPY_RECOVERY_QUESTION):
         return result
     current = load_config()
-    overwrite = confirm_overwrite(copy_retry_mods(result))
-    if overwrite is None:
+    decisions = choose_conflicts(plan_install_conflicts(copy_retry_mods(result)))
+    if decisions is None:
         return result
     original = deepcopy(cfg)
     save_copy_profile(current, original)
     cfg.clear()
     cfg.update(current)
-    return retry_copy_installations(cfg, result, overwrite, preset_names)
+    return retry_copy_installations(cfg, result, preset_names=preset_names, decisions=decisions)
 
 
 def read_indexes(items: list, noun: str, *, single: bool = False) -> list[int] | None:
@@ -124,12 +125,33 @@ def ask_yes_no(question: str, current: bool = False) -> bool:
         print("Answer y or n. Use /back to cancel.", file=sys.stderr)
 
 
-def confirm_overwrite(mods: list) -> bool | None:
-    names = existing_targets(mods)
-    if not names:
-        return False
-    print(overwrite_message(names))
-    return True if ask_yes_no("Replace them?") else None
+def _describe_file(kind: str | None, size: int | None, mtime_ns: int | None) -> str:
+    type_names = {"file": "File", "dir": "Folder", "link": "Link or reparse point", "other": "Special file"}
+    object_type = type_names.get(kind, "Unknown type")
+    timestamp = datetime.fromtimestamp(mtime_ns / 1_000_000_000).isoformat(sep=" ", timespec="seconds") if mtime_ns is not None else "unknown date"
+    byte_count = f"{size:,} bytes" if size is not None else "unknown size"
+    return f"{object_type}, {byte_count}, {timestamp}"
+
+
+def choose_conflicts(conflicts: tuple[InstallConflict, ...]) -> InstallDecisions | None:
+    decisions = {}
+    for conflict in conflicts:
+        print(f"{conflict.mod} - {conflict.destination}")
+        print("  Incoming: " + _describe_file(conflict.source_kind, conflict.source_size, conflict.source_mtime_ns))
+        print("  Existing: " + _describe_file(conflict.destination_kind, conflict.destination_size, conflict.destination_mtime_ns))
+        choices = {"s": "skip", "c": "cancel"}
+        if conflict.replaceable:
+            choices["r"] = "replace"
+        question = "[r] Replace, [s] Skip, [c] Cancel: " if conflict.replaceable else "[s] Skip protected path, [c] Cancel: "
+        while True:
+            action = choices.get(prompt(question).strip().lower())
+            if action == "cancel":
+                print("Cancelled.")
+                return None
+            if action:
+                decisions[conflict] = action
+                break
+    return decisions
 
 
 def read_text(label: str, *, current: str = "", description: str = "") -> str:

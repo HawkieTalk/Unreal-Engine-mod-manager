@@ -3,7 +3,7 @@ from __future__ import annotations
 from .custom_mod_settings import ModInstallSettings
 from .i18n import t
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 
 @dataclass(frozen=True)
@@ -28,6 +28,9 @@ class ModItem:
     custom_copies: tuple[tuple[str, tuple[int, int]], ...] = ()
     broken_link: bool = False
     custom_mod_mode: str = ""
+    deployment_config: dict | None = field(default=None, repr=False, compare=False)
+    deployment_receipt: dict | None = field(default=None, repr=False, compare=False)
+    legacy_install_marked: bool = field(default=False, repr=False, compare=False)
 
     @property
     def display_name(self) -> str:
@@ -43,6 +46,12 @@ class ModItem:
     def install_files(self) -> tuple[ModFile, ...]:
         """Every file the mod installs; a plain mod installs itself alone."""
         return self.files or (ModFile(self.src, self.dest, self.is_dir),)
+
+    @property
+    def deployment_files(self) -> tuple[ModFile, ...]:
+        from .install_manifest import deployment_files
+
+        return deployment_files(self)
 
 
 @dataclass(frozen=True)
@@ -60,6 +69,7 @@ class OperationItem:
     success: bool
     message: str
     failures: tuple[OperationFailure, ...] = ()
+    mod: ModItem | None = field(default=None, repr=False, compare=False)
 
 
 @dataclass(frozen=True)
@@ -72,9 +82,11 @@ class OperationResult:
 
     def summary(self) -> str:
         parts = []
-        for action in ("installed", "uninstalled", "trashed", "restored", "deleted"):
+        for action in ("installed", "partial", "skipped", "uninstalled", "trashed", "restored", "deleted"):
             selected = [item for item in self.items if item.action == action]
             if selected:
                 success = sum(item.success for item in selected)
-                parts.append(f"{action.capitalize()} {success}/{len(selected)}. Errors: {len(selected) - success}.")
+                label = t("mod_partially_installed") if action == "partial" else action.capitalize()
+                parts.append(f"{label} {success}/{len(selected)}. Errors: {len(selected) - success}.")
+        parts.extend(item.message for item in self.items if item.success and item.failures)
         return " ".join(parts) or t('nothing_to_change')

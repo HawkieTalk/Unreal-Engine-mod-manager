@@ -8,7 +8,7 @@ from unittest.mock import patch
 from tests.qt_support import qt_available
 from tests.window_fixture import WindowTestCase
 
-from mod_manager.models import ModFile, ModItem, OperationResult
+from mod_manager.models import ModFile, ModItem, OperationItem, OperationResult
 
 
 @unittest.skipUnless(qt_available(), "PySide6 is not installed")
@@ -59,6 +59,7 @@ class OverwritePromptTest(WindowTestCase):
         self.use_inline_runner()
         self.tmp = tempfile.TemporaryDirectory()
         self.game_dir = Path(self.tmp.name)
+        (self.game_dir / "source").mkdir()
         self.taken = self.game_dir / "weapon.pak"
         self.taken.write_text("old", encoding="utf-8")
         self.window.current_mods_shown = [self._mod("weapon.pak", copy_install=True)]
@@ -68,9 +69,11 @@ class OverwritePromptTest(WindowTestCase):
         super().tearDown()
 
     def _mod(self, name: str, copy_install: bool = False) -> ModItem:
+        source = self.game_dir / "source" / name
+        source.write_text("new payload", encoding="utf-8")
         return ModItem(
             name=name,
-            src=Path(self.tmp.name) / "source" / name,
+            src=source,
             dest=self.game_dir / name,
             is_dir=False,
             installed=False,
@@ -78,30 +81,59 @@ class OverwritePromptTest(WindowTestCase):
         )
 
     def test_installing_the_page_asks_before_replacing_existing_files(self):
-        with patch("mod_manager.ui.dialogs.prompts.ask_yes_no", return_value=True) as question, patch(
+        with patch("mod_manager.ui.dialogs.prompts.choose_install_conflict", return_value="replace") as question, patch(
             "mod_manager.ui.app.change_mods_page", return_value=(1, OperationResult())
         ) as apply_mods, patch.object(self.window, "refresh_mods"), patch.object(self.window, "refresh_presets"):
             self.window._install_page()
 
         question.assert_called_once()
-        self.assertIn("weapon.pak", question.call_args[0][2])
-        self.assertIs(apply_mods.call_args[0][-1], True)
+        conflict = question.call_args.args[1]
+        self.assertEqual(conflict.destination, self.taken)
+        self.assertEqual((conflict.destination_size, conflict.source_size), (3, 11))
+        self.assertIsNotNone(conflict.destination_mtime_ns)
+        self.assertIsNotNone(conflict.source_mtime_ns)
+        self.assertEqual(apply_mods.call_args.kwargs["decisions"], {conflict: "replace"})
 
     def test_declining_the_prompt_installs_nothing(self):
-        with patch("mod_manager.ui.dialogs.prompts.ask_yes_no", return_value=False) as question, patch(
+        other = self._mod("other.pak", copy_install=True)
+        other.dest.write_text("another external file", encoding="utf-8")
+        self.window.current_mods_shown.append(other)
+        with patch("mod_manager.ui.dialogs.prompts.choose_install_conflict", return_value="cancel") as question, patch(
             "mod_manager.ui.app.change_mods_page"
+        ) as apply_mods:
+            question.side_effect = ["replace", "cancel"]
+            self.window._install_page()
+
+        self.assertEqual([call.args[1].destination for call in question.call_args_list], [self.taken, other.dest])
+        apply_mods.assert_not_called()
+        self.assertEqual(self.taken.read_text(encoding="utf-8"), "old")
+        self.assertEqual(other.dest.read_text(encoding="utf-8"), "another external file")
+
+    def test_skipped_member_is_not_counted_as_installed_and_details_can_retry(self):
+        mod = self.window.current_mods_shown[0]
+        partial = OperationResult((OperationItem(mod.name, "partial", True, "Partial"),))
+        with patch("mod_manager.ui.dialogs.prompts.choose_install_conflict", return_value="skip") as question, patch(
+            "mod_manager.ui.app.change_mods_page", return_value=(1, partial),
         ) as apply_mods:
             self.window._install_page()
 
-        question.assert_called_once()
-        apply_mods.assert_not_called()
-        self.assertEqual(self.taken.read_text(encoding="utf-8"), "old")
+        self.assertEqual(apply_mods.call_args.kwargs["decisions"], {question.call_args.args[1]: "skip"})
+        self.assertIn("Installed 0/1", self.window.context.status_text)
+        self.assertIn("Partially installed 1/1", self.window.context.status_text)
+
+        mod.partially_installed = True
+        self.window.current_mods_shown = [mod]
+        with patch("mod_manager.ui.dialogs.prompts.choose_install_conflict", return_value="replace") as question, patch(
+            "mod_manager.ui.app.change_mods", return_value=OperationResult(),
+        ) as retry:
+            self.window._detail_state_button(mod).click()
+        self.assertEqual(retry.call_args.kwargs, {"action": "install", "decisions": {question.call_args.args[1]: "replace"}})
 
     def test_toggling_selected_mods_asks_before_replacing_existing_files(self):
-        with patch("mod_manager.ui.dialogs.prompts.ask_yes_no", return_value=False) as question, patch(
+        with patch("mod_manager.ui.dialogs.prompts.choose_install_conflict", return_value="cancel") as question, patch(
             "mod_manager.ui.app.change_mods"
         ) as toggle:
-            self.window._toggle_selected_indexes([1])
+            self.window._detail_state_button(self.window.current_mods_shown[0]).click()
 
         question.assert_called_once()
         toggle.assert_not_called()
@@ -130,7 +162,7 @@ class OverwritePromptTest(WindowTestCase):
         self.assertEqual(self.window._selected_preset_names(), ["ui"])
         self.assertFalse(self.window.operation_blocked)
         with patch("mod_manager.preset_plan.load_presets", return_value={"ui": [pending[0].name]}), patch("mod_manager.preset_plan.discover_mods", return_value=pending), patch(
-            "mod_manager.ui.dialogs.prompts.ask_yes_no", return_value=False
+            "mod_manager.ui.dialogs.prompts.choose_install_conflict", return_value="cancel"
         ) as question, patch("mod_manager.ui.app.execute_preset_plan") as toggle:
             self.window._toggle_selected_presets()
 
@@ -138,37 +170,34 @@ class OverwritePromptTest(WindowTestCase):
         toggle.assert_not_called()
 
 
-@unittest.skipUnless(qt_available(), "PySide6 is not installed")
-class LinkProfileNeverPromptsTest(WindowTestCase):
-    """qt_support turns any unexpected modal into a failure, so a silent run is the assertion."""
+    def test_prompt_omits_replace_when_destination_type_differs(self):
+        from PySide6 import QtWidgets
 
-    def setUp(self) -> None:
-        super().setUp()
-        self.use_inline_runner()
-        self.tmp = tempfile.TemporaryDirectory()
-        game_dir = Path(self.tmp.name)
-        (game_dir / "weapon.pak").write_text("old", encoding="utf-8")
-        self.window.current_mods_shown = [
-            ModItem(
-                name="weapon.pak",
-                src=game_dir / "source" / "weapon.pak",
-                dest=game_dir / "weapon.pak",
-                is_dir=False,
-                installed=False,
-            )
-        ]
+        from mod_manager.install_conflicts import plan_install_conflicts
+        from mod_manager.ui.dialogs.install_conflict import InstallConflictDialog
+        from tests.qt_support import dispose
 
-    def tearDown(self) -> None:
-        self.tmp.cleanup()
-        super().tearDown()
-
-    def test_installing_a_link_profile_never_opens_a_prompt(self):
-        with patch("mod_manager.ui.app.change_mods_page", return_value=(1, OperationResult())) as apply_mods, patch.object(
-            self.window, "refresh_mods"
-        ), patch.object(self.window, "refresh_presets"):
-            self.window._install_page()
-
-        apply_mods.assert_called_once()
+        self.taken.unlink()
+        self.taken.mkdir()
+        conflict, = plan_install_conflicts(self.window.current_mods_shown)
+        dialog = InstallConflictDialog(self.window, conflict)
+        try:
+            buttons = {button.text(): button for button in dialog.findChildren(QtWidgets.QPushButton)}
+            self.assertEqual(set(buttons), {"Skip", "Cancel"})
+            self.assertTrue(buttons["Cancel"].isDefault())
+            fields = dialog.findChildren(QtWidgets.QFormLayout)
+            for form, path, kind in zip(fields, (conflict.source, self.taken), ("File", "Folder"), strict=True):
+                values = {
+                    form.itemAt(row, QtWidgets.QFormLayout.LabelRole).widget().text():
+                    form.itemAt(row, QtWidgets.QFormLayout.FieldRole).widget().text()
+                    for row in range(form.rowCount())
+                }
+                self.assertIn(str(path), values.values())
+                self.assertEqual(values["Type"], kind)
+            buttons["Skip"].click()
+            self.assertEqual(dialog.choice, "skip")
+        finally:
+            dispose(dialog)
 
 
 if __name__ == "__main__":

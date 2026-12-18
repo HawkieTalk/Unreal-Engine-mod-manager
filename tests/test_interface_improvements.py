@@ -127,22 +127,22 @@ def test_folder_diagnostics_do_not_create_missing_directories(tmp_path):
     assert any("contain" in issue for issue in folder_issues({"mods_source_dir": str(source), "game_mods_dir": str(source / "nested")}))
 
 
-def test_preset_preview_order_matches_actual_payload_changes(tmp_path):
+def test_preset_preview_order_matches_actual_payload_changes(tmp_path, monkeypatch):
     source, game = tmp_path / "source", tmp_path / "game"
     source.mkdir()
     game.mkdir()
-    items = []
-    for name, installed in (("a.pak", True), ("b.pak", False)):
+    for name in ("a.pak", "b.pak"):
         path = source / name
         path.write_bytes(name.encode())
-        if installed:
-            (game / name).write_bytes(path.read_bytes())
-        items.append(ModItem(name, path, game / name, False, installed, copy_install=True))
+    for key, name in (("CONFIG_PATH", "config.json"), ("LABELS_PATH", "labels.json"),
+                      ("PRESETS_PATH", "presets.json"), ("PROFILE_DATA_DIR", "profiles")):
+        monkeypatch.setattr(f"mod_manager.storage.{key}", tmp_path / name)
     cfg = {"mods_source_dir": str(source), "game_mods_dir": str(game), "install_mode": "copy"}
+    items = mods.discover_mods(cfg)
+    first = next(item for item in items if item.name == "a.pak")
+    assert mods.apply_mod(first) == (True, "OK")
     definitions = {"first": ["a.pak", "b.pak"], "second": ["a.pak"], "missing": ["absent.pak"]}
-    with patch("mod_manager.preset_plan.load_presets", return_value=definitions), patch(
-        "mod_manager.preset_plan.discover_mods", return_value=items
-    ), patch("mod_manager.preset_plan.mark_preset_managed"), patch("mod_manager.mods.mark_mods_managed"):
+    with patch("mod_manager.preset_plan.load_presets", return_value=definitions):
         plan = plan_presets(cfg, list(definitions))
         assert [(row.name, row.action) for row in plan.changes] == [
             ("a.pak", "unchanged"), ("b.pak", "install"), ("a.pak", "uninstall"), ("absent.pak", "missing")]

@@ -8,6 +8,7 @@ import unittest
 from mod_manager import storage
 from mod_manager.collection_utils import filter_items_by_query
 from mod_manager.custom_mod_settings import ModInstallSettings, save_mod_settings
+from mod_manager.install_conflicts import plan_install_conflicts
 from mod_manager.links import unlink_broken_link
 from mod_manager.mods import change_mods, deactivate_mod, discover_mods, existing_targets, list_broken_links
 from mod_manager.preset_plan import execute_preset_plan, plan_presets
@@ -32,10 +33,10 @@ class CustomModSettingsTests(CliEnvironment, unittest.TestCase):
         save_mod_settings(self.cfg, self.mod(name), settings)
         return settings
 
-    def change(self, action, *names, overwrite=False):
+    def change(self, action, *names, overwrite=False, decisions=None):
         mods = [self.mod(name) for name in names] if names else [self.mod()]
         with storage_policy(config=self.cfg):
-            return change_mods(mods, action, overwrite=overwrite)
+            return change_mods(mods, action, overwrite=overwrite, decisions=decisions)
 
     def test_automatic_mode_follows_profile_and_retains_individual_values(self):
         self.add_mods("sample.pak")
@@ -50,6 +51,21 @@ class CustomModSettingsTests(CliEnvironment, unittest.TestCase):
         self.assertEqual(automatic.custom_settings.mode, "automatic")
         self.assertEqual(Path(automatic.custom_settings.folder), self.custom)
         self.assertEqual(automatic.custom_settings.install_mode, custom.install_mode)
+
+    def test_folder_layout_is_saved_and_legacy_settings_default_to_folder(self):
+        (self.source / "Folder").mkdir()
+        original = self.mod("Folder")
+        self.assertEqual(original.custom_settings.layout, "folder")
+        settings = ModInstallSettings("custom", str(self.custom), "copy", layout="contents")
+        save_mod_settings(self.cfg, original, settings)
+        self.assertEqual(self.mod("Folder").custom_settings.layout, "contents")
+
+    def test_contents_layout_is_rejected_for_file_mods(self):
+        self.add_mods("sample.pak")
+        with self.assertRaises(ValueError):
+            save_mod_settings(
+                self.cfg, self.mod(), ModInstallSettings("custom", str(self.custom), "copy", layout="contents"),
+            )
 
     def test_custom_display_name_changes_only_presentation_and_keeps_installed_copy_owned(self):
         self.add_mods("sample.pak")
@@ -132,10 +148,15 @@ class CustomModSettingsTests(CliEnvironment, unittest.TestCase):
         other.write_text("unrelated", encoding="utf-8")
         self.assertEqual([Path(path) for path in existing_targets([self.mod()])], [other])
         self.assertEqual(self.change("install").errors, 1)
+        record = storage.load_mod_records()["sample.pak"]
+        self.assertFalse(record.get("custom_install", {}).get(self.mod().custom_install_key, {}).get("deployment"))
+        conflict, = plan_install_conflicts([self.mod()])
+        self.assertEqual(self.change("install", decisions={conflict: "skip"}).errors, 0)
         partial = self.mod()
         self.assertFalse(partial.installed)
         self.assertTrue(partial.partially_installed)
         self.assertTrue((self.custom / "sample.pak").is_file())
+        self.assertEqual(len(partial.deployment_receipt["files"]), 1)
         with self.assertRaises(ValueError):
             save_mod_settings(self.cfg, partial, ModInstallSettings())
         self.assertEqual(self.change("uninstall").errors, 0)

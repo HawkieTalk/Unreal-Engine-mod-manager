@@ -299,19 +299,19 @@ class TrashGuiTests(CliEnvironment, unittest.TestCase):
         storage.update_game_profile(self.window.cfg, self.window.cfg["active_game_profile_id"],
                                     {"install_mode": "link", "mod_group_extensions": ".pak,.utoc"})
         storage.save_config(self.window.cfg)
-        (self.game / "second.utoc").write_bytes(b"existing-user-file")
         self.window.refresh_all()
         deferred = DeferredRunner()
         self.window.runner.background = deferred.background
         with patch("mod_manager.links.supports_links", return_value=False), patch(
-                "mod_manager.ui.dialogs.prompts.ask_yes_no", side_effect=[True, False]) as confirm:
+                "mod_manager.ui.dialogs.prompts.ask_yes_no", return_value=True) as confirm:
             self.window._select_mod_names(["sample.pak"])
             self.window._install_selected_mods()
             self.window._select_mod_names(["second.pak"])
             self.window._install_selected_mods()
+            (self.game / "second.utoc").write_bytes(b"existing-user-file")
             while deferred.jobs:
                 deferred.complete()
-        self.assertEqual(confirm.call_count, 2)
+        confirm.assert_called_once()
         self.assertEqual((self.game / "second.utoc").read_bytes(), b"existing-user-file")
         self.assertFalse((self.game / "second.pak").exists())
         self.assertEqual((self.game / "sample.pak").read_bytes(), (self.source / "sample.pak").read_bytes())

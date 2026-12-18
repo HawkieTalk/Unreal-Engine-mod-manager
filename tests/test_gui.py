@@ -481,7 +481,7 @@ class GuiTests(unittest.TestCase):
             self.assertEqual(len(buttons), 1)
             buttons[0].click()
 
-        toggle.assert_called_once_with([1])
+        toggle.assert_called_once_with([1], "uninstall")
 
     def test_single_mod_detail_shows_created_date_with_last_managed(self):
         self.window.current_mod_records["combat.pak"]["created_date"] = "2026-01-01 09:00:00"
@@ -546,8 +546,8 @@ class GuiTests(unittest.TestCase):
         ) as refresh_mods, patch.object(self.window, "refresh_presets") as refresh_presets:
             self.window._install_page()
 
-        apply_mods.assert_called_once_with(self.window.cfg, 2, ("combat",), ("pak",), "default", False, True,
-                                          state_filter="all", targets=(self.mods[1],))
+        apply_mods.assert_called_once_with(self.window.cfg, 2, ("combat",), ("pak",), "default", False,
+                                          state_filter="all", targets=(self.mods[1],), decisions={})
         self.assertEqual(self.window.context.status_text, "Installed 2/3 on page 2. Errors: 1.")
         refresh_mods.assert_called_once_with()
         refresh_presets.assert_called_once_with()
@@ -558,7 +558,7 @@ class GuiTests(unittest.TestCase):
         ) as refresh_mods, patch.object(self.window, "refresh_presets"):
             self.window._toggle_selected_mods()
 
-        toggle_mods.assert_called_once_with(self.mods, overwrite=True)
+        toggle_mods.assert_called_once_with(self.mods, action="toggle", decisions={})
         refresh_mods.assert_called_once_with(["combat.pak", "ui.pak"])
         self.assertEqual(self.window.context.status_text, "Nothing to change.")
 
@@ -904,7 +904,7 @@ class GuiTests(unittest.TestCase):
 
         toggle.assert_called_once()
         self.assertEqual([name for name, _members in toggle.call_args.args[0].definitions], ["core", "ui"])
-        self.assertTrue(toggle.call_args.args[1])
+        self.assertEqual(toggle.call_args.kwargs["decisions"], {})
         self.assertEqual(self.window.context.status_text, "Nothing to change.")
         self.assertEqual(self.window.workspace.current_page, "presets")
 
@@ -929,7 +929,7 @@ class GuiTests(unittest.TestCase):
 
         toggle.assert_called_once()
         self.assertEqual([name for name, _members in toggle.call_args.args[0].definitions], ["ui"])
-        self.assertTrue(toggle.call_args.args[1])
+        self.assertEqual(toggle.call_args.kwargs["decisions"], {})
         self.assertEqual(self.window.context.status_text, "Nothing to change.")
         self.assertEqual(self.window.workspace.current_page, "presets")
 

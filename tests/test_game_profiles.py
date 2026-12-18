@@ -197,6 +197,33 @@ class GameProfileStorageTests(unittest.TestCase):
 
         self.assertEqual(storage.load_labels(), {"combat.pak": "combat"})
 
+    def test_deployment_receipts_stay_out_of_legacy_labels_for_profile_records(self):
+        storage.save_json(self.config_path, {
+            "game_name": "Cyber Game", "mods_source_dir": "D:/mods/source", "game_mods_dir": "D:/game/mods",
+        })
+        cfg = storage.load_config()
+        identity = "D:/mods/source/Folder"
+        record = {
+            "label": "favorite", "last_managed": None, "state": "undefined", "other": "preserved",
+            "custom_install": {identity: {
+                "mode": "custom", "folder": "D:/game/mods", "install_mode": "copy",
+                "deployment": {"files": ["Folder/file.pak"]},
+                "archive_import": {"mode": "directories"},
+            }},
+        }
+        storage.save_json(self.labels_path, {"Folder": record})
+
+        loaded = storage.load_mod_records()["Folder"]
+        self.assertEqual(loaded["label"], "favorite")
+        self.assertEqual(loaded["other"], "preserved")
+        self.assertNotIn("deployment", loaded["custom_install"][identity])
+        self.assertEqual(loaded["custom_install"][identity]["archive_import"], {"mode": "directories"})
+
+        storage.save_mod_records({"Folder": loaded})
+        legacy = storage.load_json(self.labels_path, {})["Folder"]
+        self.assertNotIn("deployment", legacy["custom_install"][identity])
+        self.assertEqual(legacy["custom_install"][identity]["archive_import"], {"mode": "directories"})
+
     def test_profile_labels_and_presets_are_separated_by_active_game(self):
         cfg = storage.load_config()
         first = storage.create_game_profile("First Game", {"mods_source_dir": "A", "game_mods_dir": "B"}, cfg)

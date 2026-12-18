@@ -14,6 +14,7 @@ from .custom_mod_settings import (
     CUSTOM_INSTALL_KEY, mod_settings_identity, owned_install_files, remap_custom_import, validate_custom_destination,
 )
 from .i18n import t
+from .install_manifest import DEPLOYMENT_KEY
 from .import_registry import directory_mods, register_directory_mod, unregister_directory_mod
 from .imports import _remove_import_path
 from .labels import LabelDefinition
@@ -270,6 +271,7 @@ def _restore_metadata(cfg: dict, data: dict, name: str) -> None:
             remap_custom_import(settings, names)
             if data["state"] == "restoring":
                 settings.pop("copies", None)
+                settings.pop(DEPLOYMENT_KEY, None)
             entries[Path(identity).with_name(name).as_posix()] = settings
         if entries:
             record[CUSTOM_INSTALL_KEY] = entries
@@ -299,8 +301,11 @@ def trash_mod(cfg: dict, mod: ModItem, now: datetime | None = None) -> None:
         destinations = owned_install_files(mod)
         game = mod.dest.parent.resolve()
     else:
-        destinations = mod.install_files if str(cfg.get("game_mods_dir") or "").strip() else ()
-        game = Path(cfg.get("game_mods_dir") or "").expanduser().absolute().resolve()
+        folder = str(cfg.get("game_mods_dir") or "").strip()
+        game = Path(folder).expanduser().resolve()
+        if folder and (game.is_relative_to(root.resolve()) or root.resolve().is_relative_to(game)):
+            raise ValueError(t("trash_destination_invalid"))
+        destinations = owned_install_files(mod) if folder else ()
     if destinations:
         for member in destinations:
             parent = member.dest.absolute().parent.resolve()

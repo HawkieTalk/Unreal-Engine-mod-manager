@@ -108,6 +108,10 @@ MOD_SETTINGS_METHOD_FIELD = FieldSpec(
 MOD_SETTINGS_DISPLAY_NAME_FIELD = FieldSpec(
     "display_name", t("mod_settings_display_name"), t("mod_settings_display_name_help"), TEXT,
 )
+MOD_SETTINGS_LAYOUT_FIELD = FieldSpec(
+    "layout", t("mod_layout"), t("mod_layout_help"), CHOICE,
+    choices=("folder", "contents"), choice_labels=(t("mod_layout_folder"), t("mod_layout_contents")),
+)
 
 ARCHIVE_IMPORT_KIND_FIELD = FieldSpec(
     "archive_import_kind", t("archive_import_kind"), t("archive_import_kind_help"), CHOICE,

@@ -25,10 +25,11 @@ class ModInstallSettings:
     folder: str = ""
     install_mode: str = ""
     display_name: str = ""
+    layout: str = "folder"
 
     @property
-    def installation(self) -> tuple[str, str, str]:
-        return self.mode, self.folder, self.install_mode
+    def installation(self) -> tuple[str, str, str, str]:
+        return self.mode, self.folder, self.install_mode, self.layout
 
 
 @dataclass(frozen=True)
@@ -164,11 +165,13 @@ def custom_record(records: dict, name: str, identity: str) -> dict:
 def record_settings(entry: dict) -> ModInstallSettings:
     mode, folder, method = (entry.get(key) for key in ("mode", "folder", "install_mode"))
     display_name = entry.get("display_name")
+    layout = entry.get("layout")
     return ModInstallSettings(
         "custom" if mode == "custom" else "automatic",
         folder if isinstance(folder, str) else "",
         method if method in ("link", "copy") else "",
         display_name.strip() if isinstance(display_name, str) else "",
+        layout if layout in ("folder", "contents") else "folder",
     )
 
 
@@ -206,7 +209,8 @@ def _resolve_folder(folder: str, source_root: Path) -> Path:
 
 def validate_mod_settings(cfg: dict, settings: ModInstallSettings) -> ModInstallSettings:
     if (settings.mode not in ("automatic", "custom") or not isinstance(settings.folder, str)
-            or not isinstance(settings.display_name, str) or len(settings.display_name.splitlines()) > 1):
+            or not isinstance(settings.display_name, str) or len(settings.display_name.splitlines()) > 1
+            or settings.layout not in ("folder", "contents")):
         raise ValueError(t("custom_mod_invalid_settings"))
     if settings.mode == "automatic":
         if settings.install_mode not in ("", "link", "copy"):
@@ -281,18 +285,12 @@ def _matches_copy_identity(path: Path, identity: tuple[int, int]) -> bool:
 
 
 def owned_install_files(mod: ModItem) -> tuple[ModFile, ...]:
-    if mod.custom_settings.mode != "custom":
-        return tuple(member for member in mod.install_files if os.path.lexists(member.dest) or is_junction(member.dest))
+    from .install_manifest import legacy_owned_files, verified_deployment_files
+
     try:
-        validate_custom_destination(mod)
+        return tuple(dict.fromkeys((*verified_deployment_files(mod), *legacy_owned_files(mod))))
     except (OSError, RuntimeError, ValueError):
         return ()
-    if not mod.copy_install:
-        return tuple(member for member in mod.install_files if is_link_to(member.dest, member.src))
-    copies = dict(mod.custom_copies)
-    return tuple(member for member in mod.install_files
-                 if member.dest.name in copies and member.dest.is_dir() == member.is_dir
-                 and _matches_copy_identity(member.dest, copies[member.dest.name]))
 
 
 def save_mod_settings(cfg: dict, mod: ModItem, settings: ModInstallSettings) -> None:
@@ -302,6 +300,8 @@ def save_mod_settings(cfg: dict, mod: ModItem, settings: ModInstallSettings) -> 
     if not cfg.get("active_game_profile_id") and not mod.custom_mod_mode:
         raise ValueError(t("custom_mod_settings_changed"))
     settings = validate_mod_settings(cfg, settings)
+    if settings.layout == "contents" and not mod.src.is_dir():
+        raise ValueError(t("custom_mod_invalid_settings"))
     with storage_policy(config=cfg):
         current = next((item for item in discover_mods(cfg) if item.src == mod.src), None)
         if current is None or current.custom_settings != mod.custom_settings:
@@ -309,12 +309,13 @@ def save_mod_settings(cfg: dict, mod: ModItem, settings: ModInstallSettings) -> 
         previous = current.custom_settings
         if settings.mode == "automatic":
             settings = ModInstallSettings("automatic", settings.folder or previous.folder,
-                                          settings.install_mode or previous.install_mode, previous.display_name)
+                                          settings.install_mode or previous.install_mode, previous.display_name,
+                                          settings.layout)
         if settings == previous:
             return
         installation_changed = settings.installation != previous.installation
         if installation_changed and (settings.mode != previous.mode or settings.mode == "custom"):
-            if owned_install_files(current) or _has_recorded_copies(current):
+            if current.has_installation or owned_install_files(current) or _has_recorded_copies(current):
                 raise ValueError(t("custom_mod_uninstall_first"))
         records = load_mod_records()
         record = records.setdefault(current.name, {})
@@ -327,8 +328,10 @@ def save_mod_settings(cfg: dict, mod: ModItem, settings: ModInstallSettings) -> 
             entry = entries[identity] = {}
         if installation_changed:
             entry.pop("copies", None)
+            entry.pop("deployment", None)
         entry.update({
             "mode": settings.mode, "folder": settings.folder, "install_mode": settings.install_mode,
+            "layout": settings.layout,
         })
         if settings.display_name:
             entry["display_name"] = settings.display_name

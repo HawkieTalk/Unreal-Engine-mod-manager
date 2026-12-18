@@ -3,12 +3,15 @@ from __future__ import annotations
 from .i18n import t
 
 from copy import deepcopy
+from dataclasses import replace
 from pathlib import Path
 
 from .links import UNSUPPORTED_LINKS
+from .install_conflicts import InstallDecisions
 from .models import ModFile, ModItem, OperationResult
 from .mods import change_mods, list_installed_mods
 from .storage import active_game_profile, load_presets, mark_preset_managed, update_game_profile
+from .storage_policy import storage_policy
 
 
 COPY_RECOVERY_TITLE = t('links_are_not_supported')
@@ -53,8 +56,13 @@ def save_copy_profile(cfg: dict, original: dict) -> None:
 
 def copy_retry_mods(result: OperationResult) -> list[ModItem]:
     members: dict[str, dict[Path, ModFile]] = {}
+    snapshots: dict[str, ModItem] = {}
     for item in result.items:
         if item.action != "installed" or item.success:
+            continue
+        if item.mod is not None:
+            if any(failure.code == UNSUPPORTED_LINKS for failure in item.failures):
+                snapshots[item.name] = replace(item.mod, installed=False, copy_install=True)
             continue
         for failure in item.failures:
             if failure.code.startswith("custom_"):
@@ -62,7 +70,7 @@ def copy_retry_mods(result: OperationResult) -> list[ModItem]:
             members.setdefault(item.name, {})[failure.dest] = ModFile(
                 failure.src, failure.dest, failure.src.is_dir(),
             )
-    mods = []
+    mods = list(snapshots.values())
     for name, files in members.items():
         group = tuple(files.values())
         first = group[0]
@@ -79,9 +87,12 @@ def preset_install_names(names: list[str], installed: set[str]) -> tuple[str, ..
 
 def retry_copy_installations(
     cfg: dict, initial: OperationResult, overwrite: bool = False,
-    preset_names: tuple[str, ...] = (),
+    preset_names: tuple[str, ...] = (), *, decisions: InstallDecisions | None = None,
 ) -> OperationResult:
-    retry = change_mods(copy_retry_mods(initial), "install", overwrite, pending_only=False)
+    options = {"decisions": decisions} if decisions is not None else {}
+    copy_cfg = {**cfg, "install_mode": "copy"}
+    with storage_policy(config=copy_cfg):
+        retry = change_mods(copy_retry_mods(initial), "install", overwrite, pending_only=False, **options)
     replacements = {item.name: item for item in retry.items}
     result = OperationResult(tuple(
         replacements.get(item.name, item)

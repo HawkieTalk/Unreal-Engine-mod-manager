@@ -15,7 +15,6 @@ from tests.window_fixture import WindowTestCase
 class CopyRecoveryGuiTests(WindowTestCase):
     def setUp(self):
         super().setUp()
-        self.use_inline_runner()
         temporary = tempfile.TemporaryDirectory()
         self.addCleanup(temporary.cleanup)
         self.root = Path(temporary.name)
@@ -36,6 +35,11 @@ class CopyRecoveryGuiTests(WindowTestCase):
         self.window.cfg.update(profile)
         self.window.cfg.update(game_profiles=[profile], active_game_profile_id="recovery")
         for patcher in (
+            patch("mod_manager.storage.CONFIG_PATH", self.root / "config.json"),
+            patch("mod_manager.storage.PRESETS_PATH", self.root / "presets.json"),
+            patch("mod_manager.storage.LABELS_PATH", self.root / "labels.json"),
+            patch("mod_manager.storage.PROFILE_DATA_DIR", self.root / "profiles"),
+            patch("mod_manager.storage.load_config", return_value=self.window.cfg),
             patch("mod_manager.links.supports_links", return_value=False),
             patch("mod_manager.mods.mark_mods_managed"),
             patch("mod_manager.presets.mark_preset_managed"),
@@ -104,12 +108,12 @@ class CopyRecoveryGuiTests(WindowTestCase):
             self.mod.dest.write_text("external file", encoding="utf-8")
             return True
 
-        def answer(*args, **kwargs):
-            return collide() if kwargs.get("default_no") else False
-
-        with patch("mod_manager.ui.dialogs.prompts.ask_yes_no", side_effect=answer) as ask:
+        with patch("mod_manager.ui.dialogs.prompts.ask_yes_no", side_effect=collide) as ask, patch(
+            "mod_manager.ui.dialogs.prompts.choose_install_conflict", return_value="cancel",
+        ) as conflict:
             self.install()
-        self.assertEqual(ask.call_count, 2)
+        ask.assert_called_once()
+        self.assertEqual(conflict.call_args.args[1].destination, self.mod.dest)
         self.assertEqual(self.mod.dest.read_text(encoding="utf-8"), "external file")
         self.assertEqual(self.window.cfg["install_mode"], "link")
 
@@ -158,16 +162,14 @@ class CopyRecoveryGuiTests(WindowTestCase):
         old.write_text("installed", encoding="utf-8")
         installed = ModItem("old.pak", self.source / "old.pak", old, False, True)
         self.mods.append(installed)
-        with patch("mod_manager.ui.dialogs.prompts.ask_yes_no", return_value=True), patch(
-            "mod_manager.mods.unlink_path", return_value=(False, "File in use"),
-        ):
+        with patch("mod_manager.ui.dialogs.prompts.ask_yes_no", return_value=True):
             self.window._toggle_selected_indexes([1, 2])
         self.assertEqual(self.window.errors.model.rowCount(), 2)
         self.assertEqual(old.read_text(encoding="utf-8"), "installed")
         self.assertTrue(self.mod.dest.exists())
 
     def test_ordinary_link_error_does_not_offer_to_change_the_profile(self):
-        with patch("mod_manager.mods._link_files", return_value=[(False, "Access denied")]), patch(
+        with patch("mod_manager.install_transaction.mklink", return_value=(False, "Access denied")), patch(
             "mod_manager.ui.dialogs.prompts.ask_yes_no",
         ) as ask:
             self.install()
