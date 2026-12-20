@@ -46,5 +46,5 @@ def fail_on_modal_dialogs() -> None:
     for name in ("show_error", "show_warning", "show_info", "ask_yes_no", "choose_color",
                  "choose_directory", "choose_files", "choose_open_file", "choose_import_conflict",
                  "choose_preview_image", "choose_item", "choose_label", "choose_text", "choose_mod_name",
-                 "choose_mod_settings", "choose_install_conflict", "review_plan", "review_preset_plan"):
+                 "choose_mod_settings", "choose_install_conflict", "choose_preset_creation", "review_plan", "review_preset_plan"):
         setattr(prompts, name, blocked(name))

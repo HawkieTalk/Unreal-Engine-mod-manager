@@ -32,7 +32,7 @@ MODS_ACTION_SECTIONS = (
 
 PRESETS_TOOLBAR_SECTIONS = (
     ("preset", t('presets'), (
-        ("save", "save", t('save_the_installed_mods_as_a_preset')),
+        ("save", "save", t('create_preset')),
         ("toggle", "toggle", t('toggle_selected_presets')),
         ("delete", "delete", t('delete_selected_presets')),
     )),

@@ -5,6 +5,18 @@ from ...i18n import t
 from PySide6 import QtGui, QtWidgets
 
 
+def choose_preset_creation(parent, snapshot):
+    from .preset_creation import PresetCreationDialog
+
+    dialog = PresetCreationDialog(parent, snapshot)
+    try:
+        if dialog.exec() != QtWidgets.QDialog.Accepted:
+            return None
+        return dialog.preset_name, dialog.selected_mod_names
+    finally:
+        dialog.deleteLater()
+
+
 def choose_install_conflict(parent, conflict) -> str:
     from .install_conflict import InstallConflictDialog
 

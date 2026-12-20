@@ -16,7 +16,7 @@ from .custom_mod_settings import (
 )
 from .install_conflicts import InstallDecisions, plan_install_conflicts
 from .install_manifest import DEPLOYMENT_KEY, installation_state, receipt_snapshots
-from .install_transaction import install_mod, uninstall_mod
+from .install_transaction import install_mods, uninstall_mod
 from .models import ModFile, ModItem, OperationFailure, OperationItem, OperationResult
 from .mod_artwork import (
     IMAGE_EXTENSIONS, MOD_PREVIEW_EXTENSIONS, append_mod_image, import_mod_image, mod_image_path, mod_image_paths,
@@ -346,8 +346,7 @@ def apply_mods_batch_result(
     installation_records: dict | None = None, decisions: InstallDecisions | None = None,
 ) -> OperationResult:
     with mod_activity("progress_installing", tuple(mod.name for mod in mods)) as results:
-        for mod in mods:
-            results.append(install_mod(mod, overwrite, decisions))
+        results.extend(install_mods(mods, overwrite, decisions))
         return OperationResult(tuple(results))
 
 OVERWRITE_PREVIEW_COUNT = 10

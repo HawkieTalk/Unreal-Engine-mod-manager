@@ -50,7 +50,7 @@ from ..presets import (
     preset_mods_to_install,
     presets_records,
     presets_view,
-    save_preset_from_installed,
+    save_preset,
     toggle_presets_result,
 )
 from ..storage import (
@@ -1747,14 +1747,18 @@ class ModManagerGui(QtWidgets.QMainWindow):
         self._run_action(t('removing_label') if remove else t('adding_label'), lambda: action(label, targets), done, mod_names=targets)
 
     def _save_preset(self) -> None:
-        name = self.preset_name.text().strip()
-        if not name:
-            prompts.show_error(self, t('preset'), t('enter_preset_name'))
-            return
-
-        if self.operation_blocked or name in self.runner.pending_presets:
+        if self.operation_blocked:
             return
         cfg = deepcopy(self.cfg)
+        snapshot = self.library.snapshot
+        if snapshot is None:
+            return
+        choice = prompts.choose_preset_creation(self, snapshot)
+        if choice is None:
+            return
+        name, mod_names = choice
+        if self.operation_blocked or not name or name in self.runner.pending_presets:
+            return
 
         def done(result):
             ok, message = result
@@ -1762,7 +1766,8 @@ class ModManagerGui(QtWidgets.QMainWindow):
             if ok:
                 self.refresh_presets()
 
-        self._run_action(t('saving_preset'), lambda: save_preset_from_installed(cfg, name), done, preset_names=(name,))
+        self._run_action(t('saving_preset'), lambda: save_preset(name, mod_names), done,
+                         preset_names=(name,), config=cfg)
 
     def _toggle_selected_presets(self, names: list[str] | None = None) -> None:
         if self.operation_blocked:

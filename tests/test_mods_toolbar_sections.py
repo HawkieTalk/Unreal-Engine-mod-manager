@@ -172,7 +172,8 @@ class PageToolbarSectionTest(WindowTestCase):
         toolbar = self.window.presets_toolbar
         self.assertEqual(toolbar.section_order(), ["preset", "page"])
         self.assertEqual([section.title for section in toolbar.sections.values()], ["Presets", "Page"])
-        self.assertIn(self.window.preset_name, toolbar.sections["preset"].widgets())
+        self.assertIn(toolbar.button("save"), toolbar.sections["preset"].widgets())
+        self.assertEqual(toolbar.button("save").toolTip(), "Create preset")
         self.assertIn(self.window.preset_page_label, toolbar.sections["page"].widgets())
         self.assertEqual(set(toolbar.buttons), {"prev_page", "next_page", "save", "toggle", "delete"})
 

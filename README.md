@@ -118,7 +118,10 @@ python build-gui-exe.py --pyz
 - Group several file types into one mod, for example `.pak` + `.utoc` + `.ucas` sharing a name; the detail panel lists every file of the group
 - Game profiles with separate game folders, source folders, presets, labels, and active default selection
 - Add **Quick tools** in a game profile by entering a button name and choosing an application file. Saved tools launch from buttons beside **Details** in the Library. The row scrolls when it runs out of room. On Windows, choose an EXE file or a Windows shortcut (LNK).
-- Presets — save and restore named mod sets
+- Presets — save and restore named mod sets. In the GUI, use **Presets → Create
+  preset** to choose which mods to save. The dialog selects installed mods at
+  first; add inactive mods or remove any selection before saving. Mods shown in
+  label groups remain single preset members, including mods with several labels.
 - Labels — assign several manual labels to a mod, or automatically match labels by name fragments
 - Profile-scoped favorites — star mods independently from labels and combine the favorite, label, and search filters
 - Pagination, search, and ordering; filter suggestions use the complete library and show full names on hover

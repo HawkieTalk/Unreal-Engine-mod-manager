@@ -936,10 +936,22 @@ class GuiTests(unittest.TestCase):
     def test_preset_save_and_delete_keep_dialog_open(self):
         self.window._run_action = self.run_action_inline
         self.window._open_presets_page()
-        self.window.preset_name.setText("new")
+        self.window.filters.add("search", "combat")
+        snapshot = self.window.library.snapshot
+        self.assertEqual([mod.name for mod in snapshot.items], ["combat.pak", "ui.pak"])
+        from mod_manager import mods as shared_mods
 
-        with patch("mod_manager.ui.app.save_preset_from_installed", return_value=(True, "Saved")):
-            self.window._save_preset()
+        with patch("mod_manager.ui.app.mods_view", wraps=shared_mods.mods_view):
+            self.window._render_mods()
+        self.assertEqual([mod.name for mod in self.window.current_mods_shown], ["combat.pak"])
+        with patch("mod_manager.ui.app.prompts.choose_preset_creation", return_value=("new", ("ui.pak",))) as choose, patch(
+            "mod_manager.ui.app.save_preset", return_value=(True, "Saved")
+        ) as save:
+            self.window.presets_toolbar.button("save").click()
+
+        choose.assert_called_once_with(self.window, snapshot)
+        save.assert_called_once_with("new", ("ui.pak",))
+        self.assertEqual(self.window.presets_toolbar.button("save").toolTip(), "Create preset")
 
         self.assertTrue(self.window.workspace.current_page == "presets")
 
@@ -951,6 +963,14 @@ class GuiTests(unittest.TestCase):
         delete_presets.assert_called_once_with(["core"])
         self.assertTrue(self.window.workspace.current_page == "presets")
         self.window._navigate("library")
+
+    def test_cancelled_preset_creation_does_not_enqueue(self):
+        self.window._open_presets_page()
+        with patch("mod_manager.ui.app.prompts.choose_preset_creation", return_value=None), patch.object(
+            self.window, "_run_action"
+        ) as run_action:
+            self.window.presets_toolbar.button("save").click()
+        run_action.assert_not_called()
 
     def test_refresh_presets_suspends_table_updates_and_preserves_selection(self):
         selection = self.window.presets_table.selectionModel()

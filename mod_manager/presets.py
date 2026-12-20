@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from .i18n import t
 
-from typing import Dict, List, Tuple
+from typing import Dict, Iterable, List, Tuple
 
 from .models import ModItem, OperationItem, OperationResult
 from .mods import discover_mods, list_installed_mods, apply_mods_batch_result, deactivate_mod_result
@@ -11,15 +11,25 @@ from .storage import load_presets, save_presets, load_preset_records, mark_prese
 from .storage_policy import storage_policy
 from .collection_utils import page_slice, paginate
 
-def save_preset_from_installed(cfg: Dict, name: str) -> Tuple[bool, str]:
+def save_preset(name: str, mod_names: Iterable[str]) -> Tuple[bool, str]:
+    name = name.strip()
+    if not name:
+        return False, t('enter_preset_name')
+    members = list(dict.fromkeys(mod_names))
+    if not members:
+        return False, t('no_mods_selected_for_preset')
     presets = load_presets()
+    presets[name] = members
+    save_presets(presets)
+    mark_preset_managed(name, "saved")
+    return True, t('preset_value0_saved_value1_mods', value0=f'{name}', value1=f'{len(members)}')
+
+
+def save_preset_from_installed(cfg: Dict, name: str) -> Tuple[bool, str]:
     installed = list_installed_mods(cfg)
     if not installed:
         return False, t('no_installed_mods_to_save')
-    presets[name] = [m.name for m in installed]
-    save_presets(presets)
-    mark_preset_managed(name, "saved")
-    return True, t('preset_value0_saved_value1_mods', value0=f'{name}', value1=f'{len(installed)}')
+    return save_preset(name, (mod.name for mod in installed))
 
 def delete_presets_by_names(names: List[str]) -> Tuple[int, List[str]]:
     presets = load_presets()

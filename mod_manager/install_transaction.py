@@ -5,22 +5,29 @@ import os
 import shutil
 import sys
 import tempfile
-from dataclasses import replace
+from collections import defaultdict
+from collections.abc import Iterator, Sequence
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from threading import RLock
 
 from .custom_mod_settings import (
-    CUSTOM_INSTALL_KEY, copy_receipts, custom_record, load_install_records, validate_custom_destination,
+    CUSTOM_INSTALL_KEY, copy_receipts, custom_record, is_link_to, load_install_records, validate_custom_destination,
     validate_saved_mod_settings,
 )
 from .i18n import t
 from .install_conflicts import InstallDecisions, InstallMember, ownership_index, plan_install_members
 from .install_manifest import (
     DEPLOYMENT_KEY, active_receipt, deployment_root, directory_chain, directory_identity, legacy_snapshots, path_key,
-    path_token, receipt_binding, receipt_entry, receipt_snapshots, tree_token,
+    path_token, receipt_binding, receipt_entry, receipt_snapshots, tree_token, uses_contents,
 )
-from .links import TARGET_EXISTS, UNSUPPORTED_LINK_MESSAGE, UNSUPPORTED_LINKS, copy_path, mklink
+from .links import (
+    TARGET_EXISTS, UNSUPPORTED_LINK_MESSAGE, UNSUPPORTED_LINKS, copy_path, mklink, mklink_batch,
+    supports_batch_link_path,
+)
+from .log import logger
 from .models import ModFile, ModItem, OperationFailure, OperationItem
+from .platform_utils import is_windows
 from .storage import load_mod_records, save_mod_records
 from .storage_policy import profile_config, storage_policy
 
@@ -160,6 +167,10 @@ class _Deployment:
                 or directory_identity(path_token(self.workspace)) != self.workspace_identity):
             raise FileExistsError(TARGET_EXISTS.format(self.workspace))
 
+    def discard_workspace(self) -> None:
+        self.check_workspace()
+        shutil.rmtree(self.workspace)
+
     def backup(self, destination: Path, token: tuple, tree: tuple) -> None:
         self.check_workspace()
         parents = directory_chain(self.root, destination.parent)
@@ -202,8 +213,10 @@ class _Deployment:
         return errors
 
 
-def _stage_file(mod: ModItem, item: InstallMember, stage: Path) -> None:
-    ok, message = (copy_path if mod.copy_install else mklink)(item.file.src, stage)
+def _check_stage_result(
+    mod: ModItem, item: InstallMember, stage: Path, result: tuple[bool, str],
+) -> None:
+    ok, message = result
     if not ok:
         code = UNSUPPORTED_LINKS if message == UNSUPPORTED_LINK_MESSAGE else ""
         if mod.custom_settings.mode == "custom":
@@ -215,6 +228,21 @@ def _stage_file(mod: ModItem, item: InstallMember, stage: Path) -> None:
         raise InstallError(item.file, message, code)
     if path_token(stage) is None:
         raise InstallError(item.file, str(stage))
+
+
+@dataclass
+class _StagedInstall:
+    transaction: _Deployment
+    files: list[InstallMember]
+    stages: list[Path]
+    receipt: dict | None
+    outcomes: list[tuple[bool, str]] = field(default_factory=list)
+
+
+def _new_deployment(root: Path) -> _Deployment:
+    directory_chain(root, root)
+    workspace = Path(tempfile.mkdtemp(prefix=".mod-deploy-", dir=root))
+    return _Deployment(root, workspace)
 
 
 def _validate_source(item: InstallMember, mod: ModItem) -> None:
@@ -234,12 +262,20 @@ def _receipt_dict(mod: ModItem) -> dict:
 
 def _install(
     mod: ModItem, transaction: _Deployment, files: list[InstallMember], directories: list[InstallMember], skipped: int,
+    prepared: _StagedInstall | None = None,
 ) -> str:
     root, workspace = transaction.root, transaction.workspace
-    staged_files = [(item, workspace / f"new-{index}") for index, item in enumerate(files) if not item.owned]
-    for item, staged in staged_files:
+    if prepared is None:
+        staged_files = [(item, workspace / f"new-{index}") for index, item in enumerate(files) if not item.owned]
+        stage_file = copy_path if mod.copy_install else mklink
+        for item, staged in staged_files:
+            transaction.check_workspace()
+            _check_stage_result(mod, item, staged, stage_file(item.file.src, staged))
+    else:
+        staged_files = list(zip(files, prepared.stages, strict=True))
         transaction.check_workspace()
-        _stage_file(mod, item, staged)
+        for (item, staged), outcome in zip(staged_files, prepared.outcomes, strict=True):
+            _check_stage_result(mod, item, staged, outcome)
     for item in (*files, *directories):
         _validate_source(item, mod)
 
@@ -282,6 +318,8 @@ def _install(
         if item.destination_token is not None:
             transaction.backup(destination, item.destination_token, item.destination_tree)
         token = path_token(staged)
+        if token is None or prepared is not None and (token[2] != "link" or not is_link_to(staged, item.file.src)):
+            raise _changed(item.file)
         tree = tree_token(staged) if token[2] == "dir" else ()
         parents = directory_chain(root, destination.parent)
         _move_no_replace(staged, destination)
@@ -320,17 +358,24 @@ def _uninstall(mod: ModItem, transaction: _Deployment, owned: tuple) -> str:
     return "uninstalled"
 
 
-def _run(mod: ModItem, installing: bool, overwrite: bool = False, decisions: InstallDecisions | None = None) -> OperationItem:
+def _run(
+    mod: ModItem, installing: bool, overwrite: bool = False, decisions: InstallDecisions | None = None,
+    prepared: _StagedInstall | None = None,
+) -> OperationItem:
     failure_action = "installed" if installing else "uninstalled"
     configured = profile_config()
     cfg = configured if configured is not None else mod.deployment_config or {}
     with _deployment_lock, storage_policy(config=cfg):
-        transaction = None
+        transaction = prepared.transaction if prepared is not None else None
         retain_workspace = False
         try:
             mod = _refresh(mod)
             root = deployment_root(mod)
-            if installing:
+            if prepared is not None:
+                if mod.deployment_receipt != prepared.receipt:
+                    raise ValueError(t("custom_mod_settings_changed"))
+                files, directories, skipped = prepared.files, [], 0
+            elif installing:
                 plan = plan_install_members(mod, ownership_index([mod]))
                 files, directories, skipped = _select_members(mod, plan, overwrite, decisions)
                 if not files and not directories:
@@ -339,10 +384,10 @@ def _run(mod: ModItem, installing: bool, overwrite: bool = False, decisions: Ins
                 owned = (*receipt_snapshots(mod), *legacy_snapshots(mod))
                 if not owned and not active_receipt(mod).get("existing_dirs"):
                     return OperationItem(mod.name, "uninstalled", False, t("already_removed"))
-            directory_chain(root, root)
-            workspace = Path(tempfile.mkdtemp(prefix=".mod-deploy-", dir=root))
-            transaction = _Deployment(root, workspace)
-            action = _install(mod, transaction, files, directories, skipped) if installing else _uninstall(mod, transaction, owned)
+            if transaction is None:
+                transaction = _new_deployment(root)
+            action = (_install(mod, transaction, files, directories, skipped, prepared) if installing
+                      else _uninstall(mod, transaction, owned))
             result = OperationItem(mod.name, action, True, "OK")
         except (OSError, RuntimeError, ValueError) as error:
             rollback = transaction.rollback() if transaction is not None else []
@@ -356,8 +401,7 @@ def _run(mod: ModItem, installing: bool, overwrite: bool = False, decisions: Ins
                                    (OperationFailure(member.src, member.dest, message, code),), mod if installing else None)
         if transaction is not None and not retain_workspace:
             try:
-                transaction.check_workspace()
-                shutil.rmtree(transaction.workspace)
+                transaction.discard_workspace()
             except OSError as error:
                 message = f"{transaction.workspace}\n{error}"
                 cleanup_failure = OperationFailure(mod.src, transaction.workspace, message, "deployment_cleanup")
@@ -368,6 +412,144 @@ def _run(mod: ModItem, installing: bool, overwrite: bool = False, decisions: Ins
 
 def install_mod(mod: ModItem, overwrite: bool, decisions: InstallDecisions | None) -> OperationItem:
     return _run(mod, True, overwrite, decisions)
+
+
+def _other_path_owners(paths: list[tuple[Path, ...]], compared: list[tuple[Path, ...]]) -> set[int]:
+    exact_owners = defaultdict(set)
+    descendant_owners = defaultdict(set)
+    for index, members in enumerate(compared):
+        for path in members:
+            exact_owners[path].add(index)
+            for parent in path.parents:
+                descendant_owners[parent].add(index)
+    return {
+        index for index, members in enumerate(paths)
+        if any(descendant_owners.get(path, set()) - {index}
+               or any(exact_owners.get(parent, set()) - {index} for parent in (path, *path.parents))
+               for path in members)
+    }
+
+
+def _batch_candidates(
+    mods: Sequence[ModItem], overwrite: bool, decisions: InstallDecisions | None,
+) -> dict[int, tuple[ModItem, list[InstallMember]]]:
+    eligible = [index for index, mod in enumerate(mods) if not mod.copy_install and not uses_contents(mod)]
+    if len(eligible) < 2:
+        return {}
+    configured = profile_config()
+    refreshed = {}
+    destinations, sources = [], []
+    for mod in mods:
+        try:
+            destinations.append(tuple(Path(path_key(member.dest)) for member in mod.deployment_files))
+        except (OSError, RuntimeError, ValueError):
+            destinations.append((Path(path_key(deployment_root(mod))),))
+        sources.append(tuple(Path(path_key(member.src)) for member in mod.install_files))
+    dependent = (_other_path_owners(destinations, destinations) | _other_path_owners(sources, sources)
+                 | _other_path_owners(destinations, sources) | _other_path_owners(sources, destinations))
+    for index in eligible:
+        if index in dependent:
+            continue
+        mod = mods[index]
+        cfg = configured if configured is not None else mod.deployment_config or {}
+        try:
+            with storage_policy(config=cfg):
+                refreshed[index] = _refresh(mod)
+        except (OSError, RuntimeError, ValueError):
+            continue
+    if len(refreshed) < 2:
+        return {}
+    with storage_policy():
+        claims = ownership_index(tuple(refreshed.values()))
+    candidates = {}
+    for index, mod in refreshed.items():
+        try:
+            members = plan_install_members(mod, claims)
+            if not members or any(
+                item.conflict is not None or item.destination_token is not None or item.merge_directory
+                or any(identity is None for _, identity in item.parents)
+                or not supports_batch_link_path(item.file.src.absolute())
+                or not supports_batch_link_path(item.file.dest.absolute())
+                for item in members
+            ):
+                continue
+            files, directories, skipped = _select_members(mod, members, overwrite, decisions)
+            if files and not directories and not skipped:
+                candidates[index] = (mod, files)
+        except (OSError, RuntimeError, ValueError):
+            continue
+    return candidates
+
+
+def _stage_batch(
+    mods: Sequence[ModItem], overwrite: bool, decisions: InstallDecisions | None, prepared: dict[int, _StagedInstall],
+) -> None:
+    try:
+        candidates = _batch_candidates(mods, overwrite, decisions)
+    except (OSError, RuntimeError, ValueError):
+        return
+    if len(candidates) < 2:
+        return
+    for index, (mod, files) in candidates.items():
+        try:
+            transaction = _new_deployment(deployment_root(mod))
+        except (OSError, RuntimeError, ValueError):
+            continue
+        stages = [transaction.workspace / f"new-{position}" for position, _ in enumerate(files)]
+        prepared[index] = _StagedInstall(transaction, files, stages, mod.deployment_receipt)
+    requests, batch = [], []
+    for index, install in tuple(prepared.items()):
+        try:
+            if not all(supports_batch_link_path(stage) for stage in install.stages):
+                install.transaction.discard_workspace()
+                del prepared[index]
+                continue
+            for item in install.files:
+                install.transaction.check_parents(item)
+        except OSError as error:
+            install.outcomes = [(False, str(error))] * len(install.files)
+            continue
+        batch.append(install)
+        requests.extend((item.file.src.absolute(), stage, item.file.is_dir)
+                        for item, stage in zip(install.files, install.stages, strict=True))
+    if requests:
+        try:
+            outcomes = mklink_batch(requests)
+            if len(outcomes) != len(requests):
+                raise RuntimeError("Incomplete link staging results")
+        except Exception as error:
+            outcomes = [(False, str(error))] * len(requests)
+        offset = 0
+        for install in batch:
+            end = offset + len(install.files)
+            install.outcomes = outcomes[offset:end]
+            offset = end
+
+
+def install_mods(
+    mods: Sequence[ModItem], overwrite: bool, decisions: InstallDecisions | None,
+) -> Iterator[OperationItem]:
+    if len(mods) < 2 or not is_windows():
+        for mod in mods:
+            yield install_mod(mod, overwrite, decisions)
+        return
+    with _deployment_lock:
+        prepared: dict[int, _StagedInstall] = {}
+        try:
+            _stage_batch(mods, overwrite, decisions, prepared)
+            for index, mod in enumerate(mods):
+                result = _run(mod, True, overwrite, decisions, prepared.get(index))
+                prepared.pop(index, None)
+                yield result
+        finally:
+            for install in prepared.values():
+                transaction = install.transaction
+                if transaction.published or transaction.backups or transaction.created:
+                    continue
+                try:
+                    transaction.discard_workspace()
+                except OSError as error:
+                    logger.warning("Could not remove deployment workspace: %s", error)
 
 
 def uninstall_mod(mod: ModItem) -> OperationItem:

@@ -13,7 +13,7 @@ from .toolbar_specs import BROKEN_TOOLBAR_SECTIONS, PRESETS_TOOLBAR_SECTIONS
 
 
 def build_presets(window) -> None:
-    window.presets_page = WorkspacePage(t('presets'), t('save_and_restore_sets_of_installed_mods'))
+    window.presets_page = WorkspacePage(t('presets'), t('save_and_restore_sets_of_mods'))
     layout = window.presets_page.body
     window.presets_model = PresetTableModel(window.theme.palette, window)
     window.presets_table = QtWidgets.QTableView()
@@ -26,7 +26,7 @@ def build_presets(window) -> None:
     window.presets_table.doubleClicked.connect(window._toggle_preset_at_index)
     window.presets_stack = QtWidgets.QStackedWidget()
     window.presets_stack.addWidget(window.presets_table)
-    window.presets_empty = EmptyState(t('no_presets_yet'), t('install_the_mods_you_want_enter_a_preset_name_and_save_the_set_below'))
+    window.presets_empty = EmptyState(t('no_presets_yet'), t('create_a_preset_to_save_a_set_of_mods'))
     window.presets_stack.addWidget(window.presets_empty)
     layout.addWidget(window.presets_stack, 1)
 
@@ -38,12 +38,6 @@ def build_presets(window) -> None:
     window.preset_page_control.pageRequested.connect(window._set_preset_page)
     window.preset_page_label = window.preset_page_control
     page_section.add_action("next_page", "forward", t('next_presets_page'), lambda: window._change_preset_page(1))
-
-    window.preset_name = QtWidgets.QLineEdit()
-    window.preset_name.setPlaceholderText(t('preset_name'))
-    preset_section = window.presets_toolbar.sections["preset"]
-    preset_section._actions_layout.insertWidget(0, window.preset_name)
-    window.preset_name.setParent(preset_section)
 
     window.presets_toolbar.connect({
         "save": window._save_preset,
