@@ -9,17 +9,18 @@ from uuid import uuid4
 from . import storage
 from .archive_backend import safe_relative_path
 from .custom_mod_settings import (
-    CUSTOM_INSTALL_KEY, imported_mod_key, is_link_to, mod_settings_identity, owned_install_files, remap_custom_import,
-    validate_custom_destination,
+    CUSTOM_INSTALL_KEY, custom_record, imported_mod_key, is_link_to, load_install_records, mod_settings_identity,
+    owned_install_files, remap_custom_import, validate_custom_destination,
 )
 from .i18n import t
 from .import_registry import _registry_path, _source_key
 from .install_manifest import DEPLOYMENT_KEY, active_receipt, path_key, path_token, receipt_binding, receipt_files, uses_contents
+from .install_transaction import deployment_lock
 from .links import mklink, unlink_path
 from .mod_artwork import GALLERY_DIRECTORY, IMAGES_DIRECTORY, MOD_PREVIEW_EXTENSIONS, gallery_directory
 from .models import ModItem
 from .mod_modes import RESERVED_MOD_DIRECTORIES
-from .mods import _mod_file, discover_mods
+from .mods import _build_mod, _mod_file, discover_mods, is_copy_install
 from .platform_utils import is_junction
 from .storage_policy import storage_policy
 
@@ -109,6 +110,28 @@ def _rename_deployment(old: ModItem, new: ModItem, receipt: dict) -> dict:
     return {**receipt, **receipt_binding(new)}
 
 
+def _selected_wrapper(mod: ModItem) -> bool:
+    return mod.custom_settings.selected_files is not None and not uses_contents(mod)
+
+
+def _rename_candidates(cfg: dict, root: Path, moves: list[tuple[Path, Path]]):
+    mods = discover_mods(cfg)
+    yield from mods
+    discovered = {_key(mod.src) for mod in mods}
+    source_root = Path(cfg["mods_source_dir"]).expanduser().absolute()
+    hidden_folders = [source_root / old.resolve().relative_to(root) for old, _ in moves if old.is_dir()]
+    hidden_folders = [folder for folder in hidden_folders if _key(folder) not in discovered]
+    if not hidden_folders:
+        return
+    records = load_install_records(cfg)
+    destination = Path(cfg.get("game_mods_dir") or "").expanduser()
+    for folder in hidden_folders:
+        key = mod_settings_identity(cfg, folder)
+        if "selected_files" in custom_record(records, folder.name, key):
+            member = _mod_file(folder, True, destination, "")
+            yield _build_mod([member], [], is_copy_install(cfg), cfg, records)
+
+
 def _rename_records(data: dict, cfg: dict, pairs):
     result = deepcopy(data)
     for old, new in pairs:
@@ -139,7 +162,7 @@ def _rename_records(data: dict, cfg: dict, pairs):
                 if moved:
                     entry["copies"] = moved
             receipt = entry.pop(DEPLOYMENT_KEY, None)
-            if isinstance(receipt, dict) and active_receipt(old) == receipt:
+            if not _selected_wrapper(old) and isinstance(receipt, dict) and active_receipt(old) == receipt:
                 entry[DEPLOYMENT_KEY] = _rename_deployment(old, new, receipt)
             identity = mod_settings_identity(cfg, new.src)
             if old.custom_mod_mode:
@@ -227,10 +250,12 @@ def _prepare(cfg, mod, name, identifier):
     for pinned in _profiles(cfg, root):
         with storage_policy(config=pinned):
             pairs = []
-            for old_mod in discover_mods(pinned):
+            for old_mod in _rename_candidates(pinned, root, moves):
                 sources = [_renamed_source(member.src.absolute(), moves) for member in old_mod.install_files]
                 if all(str(old.src.absolute()) == str(new) for old, new in zip(old_mod.install_files, sources)):
                     continue
+                if _selected_wrapper(old_mod) and (old_mod.has_installation or owned_install_files(old_mod)):
+                    raise ValueError(t("rename_selected_mod_uninstall_first"))
                 custom = old_mod.custom_settings.mode == "custom"
                 if custom:
                     validate_custom_destination(old_mod)
@@ -414,7 +439,7 @@ def rename_mod(cfg: dict, mod: ModItem, new_name: str) -> RenameResult:
     if name == mod.name:
         return RenameResult(mod.name, name, ())
     identifier = str(uuid4())
-    with storage_policy(config=cfg):
+    with deployment_lock, storage_policy(config=cfg):
         data, renamed = _prepare(cfg, mod, name, identifier)
         journal = _journal_directory() / f"{identifier}.json"
         _write_journal(journal, data)

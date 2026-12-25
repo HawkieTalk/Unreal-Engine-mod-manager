@@ -8,8 +8,9 @@ from .custom_mod_settings import CUSTOM_INSTALL_KEY, load_install_records, valid
 from .install_manifest import (
     DEPLOYMENT_KEY, RECEIPT_VERSION, PathToken, deployment_root, directory_chain, directory_identity,
     legacy_owned_files, legacy_snapshots, path_key, path_token, receipt_snapshots, recorded_claims, tree_token,
-    uses_contents,
+    uses_deployment_tree,
 )
+from .mod_file_selection import source_directories
 from .models import ModFile, ModItem
 
 
@@ -50,6 +51,7 @@ class InstallMember:
     merge_directory: bool
     owned: bool
     conflict: InstallConflict | None = None
+    source_parents: tuple[tuple[int, int, int], ...] = ()
 
 
 def _owner(mod: ModItem) -> tuple[str, str]:
@@ -113,7 +115,8 @@ def ownership_index(mods: Sequence[ModItem]) -> tuple[tuple[tuple[str, str], Pat
         try:
             for member in legacy_owned_files(mod):
                 owners[(source_key, Path(path_key(member.dest)))] = member.is_dir
-            if mod.legacy_install_marked and mod.copy_install and mod.custom_settings.mode == "automatic":
+            if (mod.legacy_install_marked and mod.copy_install and mod.custom_settings.mode == "automatic"
+                    and mod.custom_settings.selected_files is None):
                 for member in mod.install_files:
                     if path_token(member.dest) is not None:
                         owners[(source_key, Path(path_key(member.dest)))] = member.is_dir
@@ -145,7 +148,7 @@ def plan_install_members(mod: ModItem, claims: tuple) -> tuple[InstallMember, ..
         (path_key(member.src), path_key(member.dest)): (created, token, tree)
         for member, created, token, tree in (*receipt_snapshots(mod), *legacy_snapshots(mod))
     }
-    contents = uses_contents(mod)
+    uses_tree = uses_deployment_tree(mod)
     result = []
     blocked = []
     mapped_paths = set()
@@ -156,8 +159,11 @@ def plan_install_members(mod: ModItem, claims: tuple) -> tuple[InstallMember, ..
         if path_key(destination) in mapped_paths:
             raise ValueError(str(destination))
         mapped_paths.add(path_key(destination))
-        merge = contents and file.is_dir
+        merge = uses_tree and file.is_dir
         parents = directory_chain(root, destination.parent, missing=True)
+        source_parents = ()
+        if mod.custom_settings.selected_files is not None:
+            source_parents = source_directories(mod.src, file.src if file.is_dir else file.src.parent)
         source = path_token(file.src)
         current = path_token(destination)
         source_path = file.src.resolve()
@@ -190,7 +196,9 @@ def plan_install_members(mod: ModItem, claims: tuple) -> tuple[InstallMember, ..
             )
             if merge:
                 blocked.append(destination)
-        result.append(InstallMember(file, source, current, destination_tree, source_tree, parents, merge, owned, conflict))
+        result.append(InstallMember(
+            file, source, current, destination_tree, source_tree, parents, merge, owned, conflict, source_parents,
+        ))
     return tuple(result)
 
 

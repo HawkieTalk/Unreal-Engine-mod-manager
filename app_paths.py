@@ -8,7 +8,7 @@ from mod_manager.keyboard import default_bindings
 from pathlib import Path
 
 APP_NAME = "Mod Manager"
-APP_VERSION = "1.2.56"
+APP_VERSION = "1.2.57"
 INSTALL_MARKER = "mod-manager.machine"
 
 

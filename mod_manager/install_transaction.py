@@ -19,8 +19,9 @@ from .i18n import t
 from .install_conflicts import InstallDecisions, InstallMember, ownership_index, plan_install_members
 from .install_manifest import (
     DEPLOYMENT_KEY, active_receipt, deployment_root, directory_chain, directory_identity, legacy_snapshots, path_key,
-    path_token, receipt_binding, receipt_entry, receipt_snapshots, tree_token, uses_contents,
+    path_token, receipt_binding, receipt_entry, receipt_snapshots, tree_token, uses_deployment_tree,
 )
+from .mod_file_selection import source_directories
 from .links import (
     TARGET_EXISTS, UNSUPPORTED_LINK_MESSAGE, UNSUPPORTED_LINKS, copy_path, mklink, mklink_batch,
     supports_batch_link_path,
@@ -31,7 +32,7 @@ from .platform_utils import is_windows
 from .storage import load_mod_records, save_mod_records
 from .storage_policy import profile_config, storage_policy
 
-_deployment_lock = RLock()
+deployment_lock = RLock()
 
 
 class InstallError(OSError):
@@ -247,6 +248,10 @@ def _new_deployment(root: Path) -> _Deployment:
 
 def _validate_source(item: InstallMember, mod: ModItem) -> None:
     source = item.file.src
+    if item.source_parents and source_directories(
+        mod.src, source if item.file.is_dir else source.parent,
+    ) != item.source_parents:
+        raise _changed(item.file)
     if path_token(source) != item.source_token or (
         mod.copy_install and item.file.is_dir and not item.merge_directory and tree_token(source) != item.source_tree
     ):
@@ -270,6 +275,8 @@ def _install(
         stage_file = copy_path if mod.copy_install else mklink
         for item, staged in staged_files:
             transaction.check_workspace()
+            if item.source_parents:
+                _validate_source(item, mod)
             _check_stage_result(mod, item, staged, stage_file(item.file.src, staged))
     else:
         staged_files = list(zip(files, prepared.stages, strict=True))
@@ -365,7 +372,7 @@ def _run(
     failure_action = "installed" if installing else "uninstalled"
     configured = profile_config()
     cfg = configured if configured is not None else mod.deployment_config or {}
-    with _deployment_lock, storage_policy(config=cfg):
+    with deployment_lock, storage_policy(config=cfg):
         transaction = prepared.transaction if prepared is not None else None
         retain_workspace = False
         try:
@@ -433,7 +440,7 @@ def _other_path_owners(paths: list[tuple[Path, ...]], compared: list[tuple[Path,
 def _batch_candidates(
     mods: Sequence[ModItem], overwrite: bool, decisions: InstallDecisions | None,
 ) -> dict[int, tuple[ModItem, list[InstallMember]]]:
-    eligible = [index for index, mod in enumerate(mods) if not mod.copy_install and not uses_contents(mod)]
+    eligible = [index for index, mod in enumerate(mods) if not mod.copy_install and not uses_deployment_tree(mod)]
     if len(eligible) < 2:
         return {}
     configured = profile_config()
@@ -533,7 +540,7 @@ def install_mods(
         for mod in mods:
             yield install_mod(mod, overwrite, decisions)
         return
-    with _deployment_lock:
+    with deployment_lock:
         prepared: dict[int, _StagedInstall] = {}
         try:
             _stage_batch(mods, overwrite, decisions, prepared)

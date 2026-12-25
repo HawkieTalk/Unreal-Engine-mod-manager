@@ -216,7 +216,7 @@ def list_installed_mods(cfg: Dict) -> List[ModItem]:
     items = discover_mods(cfg)
     return [m for m in items if m.installed]
 
-def _custom_link_candidates(cfg: dict):
+def _managed_link_candidates(cfg: dict):
     root = Path(cfg.get("mods_source_dir") or "").expanduser().absolute()
     link_prefix = (cfg.get("link_prefix") or "").strip()
     group_extensions = parse_group_extensions(cfg)
@@ -233,16 +233,19 @@ def _custom_link_candidates(cfg: dict):
                 continue
             entry = custom_record({name: record}, name, identity)
             settings = record_settings(entry)
-            if settings.mode != "custom" or settings.install_mode != "link":
-                continue
-            try:
-                if validate_mod_settings(cfg, settings) != settings:
+            if settings.mode == "automatic":
+                if settings.selected_files is None or not cfg.get("game_mods_dir"):
                     continue
-            except (OSError, ValueError):
-                continue
-            primary = root / relative
-            if settings.layout == "contents":
+                folder = Path(cfg["game_mods_dir"]).expanduser()
+            else:
+                try:
+                    if validate_mod_settings(cfg, settings) != settings:
+                        continue
+                except (OSError, ValueError):
+                    continue
                 folder = Path(settings.folder)
+            primary = root / relative
+            if settings.selected_files is not None or settings.layout == "contents":
                 recorded = ModItem(
                     name, primary, folder / primary.name, True, False, custom_settings=settings,
                     deployment_config=cfg, deployment_receipt=entry.get(DEPLOYMENT_KEY),
@@ -251,12 +254,13 @@ def _custom_link_candidates(cfg: dict):
                     if token[2] == "link":
                         yield member.dest, member.src
                 continue
+            if settings.install_mode != "link":
+                continue
             sources = [primary]
             if imported:
                 sources = [root / leaf for leaf in imported.targets]
             elif primary.suffix.lower() in group_extensions:
                 sources.extend(primary.parent / (primary.stem + extension) for extension in group_extensions)
-            folder = Path(settings.folder)
             for source in dict.fromkeys(sources):
                 destination = folder / (
                     source.name if imported and imported.is_directory else _link_dest_name(source, link_prefix)
@@ -272,7 +276,7 @@ def list_broken_links(cfg: Dict) -> List[ModItem]:
     candidates = {}
     if cfg.get("game_mods_dir") and directory.is_dir():
         candidates.update((path.absolute(), None) for path in directory.iterdir())
-    for destination, target in _custom_link_candidates(cfg):
+    for destination, target in _managed_link_candidates(cfg):
         candidates.setdefault(destination, target)
     broken = []
     for destination in sorted(candidates, key=lambda path: (str(path.parent).lower(), path.name.lower())):

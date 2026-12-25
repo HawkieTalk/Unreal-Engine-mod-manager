@@ -10,6 +10,7 @@ from PySide6 import QtCore, QtWidgets
 from mod_manager.custom_mod_settings import ModInstallSettings
 from mod_manager.i18n import t
 from mod_manager.ui.dialogs.mod_settings import ModSettingsDialog
+from mod_manager.ui.widgets.mod_file_selection import FILE_PATH_ROLE
 from mod_manager.ui.theme.colors import build_palette
 from mod_manager.ui.theme.stylesheet import build_stylesheet
 from mod_manager.ui.widgets.detail_view import PathButton
@@ -18,6 +19,45 @@ from tests.window_fixture import WindowTestCase
 
 
 class ModSettingsGuiTests(WindowTestCase):
+    def test_folder_file_selection_starts_empty_and_keeps_saved_missing_paths_visible(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            source = Path(temporary) / "Folder mod"
+            (source / "nested").mkdir(parents=True)
+            (source / "nested" / "chosen.pak").write_bytes(b"chosen")
+            (source / "extra.pak").write_bytes(b"extra")
+            mod = replace(self.mods[1], name=source.name, src=source, dest=Path(self.cfg["game_mods_dir"]) / source.name,
+                          is_dir=True, files=(), installed=False)
+            dialog = ModSettingsDialog(self.window, self.cfg, mod)
+            try:
+                selection = dialog.file_selection
+                self.assertEqual(selection.mode_control.buttons["all"].isChecked(), True)
+                selection.mode_control.buttons["selected"].click()
+                self.assertEqual(dialog.settings.selected_files, ())
+
+                chosen = selection.model.findItems("chosen.pak", QtCore.Qt.MatchFlag.MatchRecursive)[0]
+                chosen.setCheckState(QtCore.Qt.CheckState.Checked)
+                self.assertEqual(dialog.settings.selected_files, ("nested/chosen.pak",))
+                selection.mode_control.buttons["all"].click()
+                self.assertIsNone(dialog.settings.selected_files)
+                selection.mode_control.buttons["selected"].click()
+                self.assertEqual(dialog.settings.selected_files, ("nested/chosen.pak",))
+                dialog.accept()
+                self.assertEqual(dialog.result(), QtWidgets.QDialog.Accepted)
+            finally:
+                dispose(dialog)
+
+            stale = replace(mod, custom_settings=ModInstallSettings(selected_files=("removed.pak",)))
+            dialog = ModSettingsDialog(self.window, self.cfg, stale)
+            try:
+                missing = dialog.file_selection.model.findItems("removed.pak", QtCore.Qt.MatchFlag.MatchRecursive)[0]
+                self.assertEqual(missing.data(FILE_PATH_ROLE), "removed.pak")
+                self.assertIn("removed.pak", dialog.settings.selected_files)
+                dialog.accept()
+                self.assertEqual(dialog.result(), 0)
+                self.assertIn("removed.pak", dialog._validation_message.text())
+            finally:
+                dispose(dialog)
+
     def test_folder_chooser_uses_the_profile_or_a_valid_draft_and_preserves_cancelled_input(self):
         with tempfile.TemporaryDirectory() as temporary:
             profile_folder = Path(temporary) / "profile"

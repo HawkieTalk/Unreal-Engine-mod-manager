@@ -112,6 +112,10 @@ MOD_SETTINGS_LAYOUT_FIELD = FieldSpec(
     "layout", t("mod_layout"), t("mod_layout_help"), CHOICE,
     choices=("folder", "contents"), choice_labels=(t("mod_layout_folder"), t("mod_layout_contents")),
 )
+MOD_SETTINGS_FILES_FIELD = FieldSpec(
+    "selected_files", t("mod_files_label"), t("mod_files_help"), CHOICE,
+    choices=("all", "selected"), choice_labels=(t("mod_files_all"), t("mod_files_selected")),
+)
 
 ARCHIVE_IMPORT_KIND_FIELD = FieldSpec(
     "archive_import_kind", t("archive_import_kind"), t("archive_import_kind_help"), CHOICE,

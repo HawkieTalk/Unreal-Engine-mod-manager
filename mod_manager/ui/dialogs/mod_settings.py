@@ -6,6 +6,7 @@ from PySide6 import QtWidgets
 
 from ...custom_mod_settings import ModInstallSettings, validate_mod_settings
 from ...i18n import t
+from ...mod_file_selection import validate_selected_files
 from ...models import ModItem
 from ...settings_schema import (
     MOD_SETTINGS_DISPLAY_NAME_FIELD, MOD_SETTINGS_FOLDER_FIELD, MOD_SETTINGS_LAYOUT_FIELD,
@@ -15,6 +16,7 @@ from ..theme import tokens
 from ..widgets.buttons import text_button
 from ..widgets.covered_panel import CoveredPanel
 from ..widgets.form import FormBuilder
+from ..widgets.mod_file_selection import ModFileSelection
 from ..widgets.segmented_control import SegmentedControl
 from ..widgets.style_utils import apply_margins, set_variant
 from . import prompts
@@ -59,6 +61,9 @@ class ModSettingsDialog(QtWidgets.QDialog):
         for spec in (MOD_SETTINGS_FOLDER_FIELD, MOD_SETTINGS_METHOD_FIELD, MOD_SETTINGS_LAYOUT_FIELD):
             self.form.rows[spec.key].setEnabled(not self._locked)
         self._fields_panel = CoveredPanel(fields, mode_spec.choice_labels[0], "settings", self)
+        self.file_selection = ModFileSelection(mod.src, current.selected_files, self) if self._source_is_folder else None
+        if self.file_selection is not None:
+            self.file_selection.set_locked(self._locked)
         self._mode_message = QtWidgets.QLabel(self)
         self._mode_message.setWordWrap(True)
         self._validation_message = QtWidgets.QLabel(self)
@@ -80,10 +85,13 @@ class ModSettingsDialog(QtWidgets.QDialog):
         layout.addWidget(self.mode_control)
         layout.addWidget(self._mode_message)
         layout.addWidget(self._fields_panel)
+        if self.file_selection is not None:
+            layout.addWidget(self.file_selection, 1)
         layout.addWidget(self._validation_message)
         layout.addStretch()
         layout.addLayout(actions)
-        self._set_mode(current.mode if self._locked else "custom")
+        initial_mode = current.mode if self._locked or self._source_is_folder else "custom"
+        self._set_mode(initial_mode)
 
     @property
     def settings(self) -> ModInstallSettings:
@@ -94,6 +102,7 @@ class ModSettingsDialog(QtWidgets.QDialog):
             install_mode=values[MOD_SETTINGS_METHOD_FIELD.key],
             display_name=values[MOD_SETTINGS_DISPLAY_NAME_FIELD.key].strip(),
             layout=values[MOD_SETTINGS_LAYOUT_FIELD.key],
+            selected_files=self.file_selection.selected_files if self.file_selection is not None else None,
         )
 
     def _set_mode(self, mode: str) -> None:
@@ -125,14 +134,19 @@ class ModSettingsDialog(QtWidgets.QDialog):
     def accept(self) -> None:
         if not self._may_save:
             return
+        settings = self.settings
+        focus = self.display_name_edit if self._locked else self.folder_edit
         try:
-            if self.settings.layout == "contents" and not self._source_is_folder:
+            if settings.layout == "contents" and not self._source_is_folder:
                 raise ValueError(t("custom_mod_invalid_settings"))
-            validate_mod_settings(self.cfg, self.settings)
+            if self.file_selection is not None and not self._locked:
+                focus = self.file_selection.tree
+                validate_selected_files(self.file_selection.source, settings.selected_files)
+            focus = self.display_name_edit if self._locked else self.folder_edit
+            validate_mod_settings(self.cfg, settings)
         except (OSError, ValueError) as error:
             self._validation_message.setText(str(error))
             self._validation_message.show()
-            field = self.display_name_edit if self._locked else self.folder_edit
-            field.setFocus()
+            focus.setFocus()
             return
         super().accept()

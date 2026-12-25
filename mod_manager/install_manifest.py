@@ -6,6 +6,7 @@ from pathlib import Path
 
 from .archive_backend import safe_relative_path
 from .custom_mod_settings import is_link_to, validate_custom_destination
+from .mod_file_selection import validate_selected_files
 from .models import ModFile, ModItem
 
 DEPLOYMENT_KEY = "deployment"
@@ -51,11 +52,24 @@ def uses_contents(mod: ModItem) -> bool:
     return mod.custom_settings.mode == "custom" and mod.custom_settings.layout == "contents"
 
 
+def uses_deployment_tree(mod: ModItem) -> bool:
+    return mod.custom_settings.selected_files is not None or uses_contents(mod)
+
+
 def deployment_root(mod: ModItem) -> Path:
     return mod.dest.parent.absolute()
 
 
 def deployment_files(mod: ModItem) -> tuple[ModFile, ...]:
+    selected = mod.custom_settings.selected_files
+    if selected is not None:
+        validate_selected_files(mod.src, selected)
+        root = deployment_root(mod) if uses_contents(mod) else mod.dest
+        files = tuple(ModFile(mod.src / relative, root / relative, False) for relative in map(Path, selected))
+        directories = {parent for file in files for parent in file.src.parents
+                       if parent.is_relative_to(mod.src) and (parent != mod.src or not uses_contents(mod))}
+        ordered = sorted(directories, key=lambda path: (len(path.parts), path))
+        return (*(ModFile(path, root / path.relative_to(mod.src), True) for path in ordered), *files)
     if not uses_contents(mod):
         return mod.install_files
     root = deployment_root(mod)
@@ -219,8 +233,9 @@ def installation_state(mod: ModItem) -> tuple[bool, bool]:
     except (OSError, RuntimeError, ValueError):
         return False, bool(verified_deployment_files(mod))
     keys = {(path_key(member.src), path_key(member.dest)) for member in owned if member.dest.exists()}
-    required = [member for member in expected if not (uses_contents(mod) and member.is_dir)]
-    if uses_contents(mod):
+    use_tree = uses_deployment_tree(mod)
+    required = [member for member in expected if not (use_tree and member.is_dir)]
+    if use_tree:
         parent_keys = {path_key(member.dest.parent) for member in expected}
         required.extend(member for member in expected if member.is_dir and path_key(member.dest) not in parent_keys)
 
@@ -230,7 +245,7 @@ def installation_state(mod: ModItem) -> tuple[bool, bool]:
         key = path_key(member.src), path_key(member.dest)
         if key in keys:
             return True
-        if uses_contents(mod) and member.is_dir and isinstance(existing_dirs, dict):
+        if use_tree and member.is_dir and isinstance(existing_dirs, dict):
             relative = member.dest.absolute().relative_to(deployment_root(mod)).as_posix()
             identity = directory_identity(path_token(member.dest))
             return identity is not None and list(identity) == existing_dirs.get(relative)

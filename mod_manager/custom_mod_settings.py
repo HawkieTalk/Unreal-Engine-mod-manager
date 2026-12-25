@@ -7,6 +7,7 @@ from typing import TYPE_CHECKING
 
 from .archive_backend import safe_relative_path
 from .i18n import t
+from .mod_file_selection import validate_selected_files
 from .mod_modes import MOD_MODES, RESERVED_MOD_DIRECTORIES
 from .platform_utils import is_junction
 from .storage_policy import current_policy, storage_policy
@@ -26,10 +27,13 @@ class ModInstallSettings:
     install_mode: str = ""
     display_name: str = ""
     layout: str = "folder"
+    selected_files: tuple[str, ...] | None = None
 
     @property
-    def installation(self) -> tuple[str, str, str, str]:
-        return self.mode, self.folder, self.install_mode, self.layout
+    def installation(self) -> tuple[str, str, str, str, tuple[str, ...] | None]:
+        if self.mode == "automatic":
+            return self.mode, "", "", "folder", self.selected_files
+        return self.mode, self.folder, self.install_mode, self.layout, self.selected_files
 
 
 @dataclass(frozen=True)
@@ -166,12 +170,18 @@ def record_settings(entry: dict) -> ModInstallSettings:
     mode, folder, method = (entry.get(key) for key in ("mode", "folder", "install_mode"))
     display_name = entry.get("display_name")
     layout = entry.get("layout")
+    selected = entry.get("selected_files")
+    if "selected_files" in entry:
+        selected = tuple(selected) if isinstance(selected, list) and all(
+            isinstance(name, str) for name in selected
+        ) else ()
     return ModInstallSettings(
         "custom" if mode == "custom" else "automatic",
         folder if isinstance(folder, str) else "",
         method if method in ("link", "copy") else "",
         display_name.strip() if isinstance(display_name, str) else "",
         layout if layout in ("folder", "contents") else "folder",
+        selected,
     )
 
 
@@ -247,8 +257,7 @@ def validate_saved_mod_settings(cfg: dict | None, records: dict, mod: ModItem) -
     except ValueError as error:
         raise ValueError(t("custom_mod_settings_changed")) from error
     settings = record_settings(custom_record(records, mod.name, identity))
-    if (settings.mode != mod.custom_settings.mode
-            or settings.mode == "custom" and settings.installation != mod.custom_settings.installation):
+    if settings.installation != mod.custom_settings.installation:
         raise ValueError(t("custom_mod_settings_changed"))
 
 
@@ -294,29 +303,32 @@ def owned_install_files(mod: ModItem) -> tuple[ModFile, ...]:
 
 
 def save_mod_settings(cfg: dict, mod: ModItem, settings: ModInstallSettings) -> None:
+    from .install_transaction import deployment_lock
     from .mods import discover_mods
     from .storage import load_mod_records, save_mod_records
 
     if not cfg.get("active_game_profile_id") and not mod.custom_mod_mode:
         raise ValueError(t("custom_mod_settings_changed"))
     settings = validate_mod_settings(cfg, settings)
-    if settings.layout == "contents" and not mod.src.is_dir():
+    if (settings.layout == "contents" or settings.selected_files is not None) and not mod.is_dir:
         raise ValueError(t("custom_mod_invalid_settings"))
-    with storage_policy(config=cfg):
+    with deployment_lock, storage_policy(config=cfg):
         current = next((item for item in discover_mods(cfg) if item.src == mod.src), None)
         if current is None or current.custom_settings != mod.custom_settings:
             raise ValueError(t("custom_mod_settings_changed"))
         previous = current.custom_settings
         if settings.mode == "automatic":
-            settings = ModInstallSettings("automatic", settings.folder or previous.folder,
-                                          settings.install_mode or previous.install_mode, previous.display_name,
-                                          settings.layout)
+            settings = replace(settings, folder=settings.folder or previous.folder,
+                               install_mode=settings.install_mode or previous.install_mode,
+                               display_name=previous.display_name)
         if settings == previous:
             return
         installation_changed = settings.installation != previous.installation
-        if installation_changed and (settings.mode != previous.mode or settings.mode == "custom"):
+        if installation_changed:
             if current.has_installation or owned_install_files(current) or _has_recorded_copies(current):
                 raise ValueError(t("custom_mod_uninstall_first"))
+        if settings.selected_files != previous.selected_files or not current.has_installation:
+            validate_selected_files(current.src, settings.selected_files)
         records = load_mod_records()
         record = records.setdefault(current.name, {})
         entries = record.get(CUSTOM_INSTALL_KEY)
@@ -333,6 +345,10 @@ def save_mod_settings(cfg: dict, mod: ModItem, settings: ModInstallSettings) -> 
             "mode": settings.mode, "folder": settings.folder, "install_mode": settings.install_mode,
             "layout": settings.layout,
         })
+        if settings.selected_files is None:
+            entry.pop("selected_files", None)
+        else:
+            entry["selected_files"] = list(settings.selected_files)
         if settings.display_name:
             entry["display_name"] = settings.display_name
         else:
