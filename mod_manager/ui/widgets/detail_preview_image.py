@@ -3,6 +3,7 @@ from __future__ import annotations
 from PySide6 import QtCore, QtGui, QtWidgets
 
 from ...i18n import t
+from ..theme import tokens
 from .buttons import icon_button
 from .image_navigation import IMAGE_DIRECTIONS, arrow_rects
 
@@ -29,7 +30,11 @@ class DetailImageLabel(QtWidgets.QLabel):
         if self._source_pixmap.isNull():
             return target.height()
         ratio = self._source_pixmap.devicePixelRatio()
-        return max(1, round(self._scaled_pixel_size(target).height() / ratio))
+        image_height = max(1, round(self._scaled_pixel_size(target).height() / ratio))
+        return max(image_height, self.reserved_control_height())
+
+    def reserved_control_height(self) -> int:
+        return 0
 
     def _scaled_pixel_size(self, target: QtCore.QSize) -> QtCore.QSize:
         ratio = self._source_pixmap.devicePixelRatio()
@@ -53,13 +58,14 @@ class DetailImageLabel(QtWidgets.QLabel):
             QtCore.Qt.SmoothTransformation,
         )
         self.setPixmap(scaled)
-        height = max(1, round(scaled.deviceIndependentSize().height()))
+        height = max(1, round(scaled.deviceIndependentSize().height()), self.reserved_control_height())
         if height != self.minimumHeight() or height != self.maximumHeight():
             self.setFixedHeight(height)
 
 
 class DetailPreviewImage(DetailImageLabel):
     imageRequested = QtCore.Signal(int)
+    imageRemoveRequested = QtCore.Signal()
 
     def __init__(self, parent=None):
         super().__init__(QtGui.QPixmap(), parent)
@@ -67,6 +73,7 @@ class DetailPreviewImage(DetailImageLabel):
         self._gif_started = False
         self._can_navigate = False
         self._hovered = False
+        self._can_remove = False
         self.setText(t("loading_preview"))
         self.setAccessibleName(t("mod_image"))
         self._arrows = []
@@ -75,6 +82,13 @@ class DetailPreviewImage(DetailImageLabel):
             arrow.setFocusPolicy(QtCore.Qt.NoFocus)
             arrow.hide()
             self._arrows.append(arrow)
+        self.remove_button = icon_button(
+            "delete", t("remove_mod_image_help"), self.imageRemoveRequested.emit, self,
+            accessible_name=t("remove_mod_image"),
+        )
+        self.remove_button.setProperty("variant", "danger")
+        self.remove_button.setFocusPolicy(QtCore.Qt.StrongFocus)
+        self.remove_button.hide()
 
     def show_frame(self, pixmap: QtGui.QPixmap, gif: bytes | None = None) -> bool:
         changed = self._source_pixmap.cacheKey() != pixmap.cacheKey()
@@ -84,6 +98,11 @@ class DetailPreviewImage(DetailImageLabel):
             if gif is not None:
                 self._prepare_animation(gif, pixmap.size())
         return changed
+
+    def update_scaled_pixmap(self, size: QtCore.QSize | None = None, *, force: bool = False) -> None:
+        super().update_scaled_pixmap(size, force=force)
+        if hasattr(self, "remove_button"):
+            self._update_remove_button()
 
     def _prepare_animation(self, gif: bytes, size: QtCore.QSize) -> None:
         buffer = QtCore.QBuffer(self)
@@ -135,9 +154,20 @@ class DetailPreviewImage(DetailImageLabel):
         self.setFocusPolicy(QtCore.Qt.StrongFocus if available else QtCore.Qt.NoFocus)
         self._update_arrows()
 
+    def set_removal_available(self, available: bool) -> None:
+        if available == self._can_remove:
+            return
+        self._can_remove = available
+
+        self.update_scaled_pixmap(force=True)
+
+    def reserved_control_height(self) -> int:
+        if not getattr(self, "_can_remove", False) or not hasattr(self, "remove_button"):
+            return 0
+        return self.remove_button.height() + 2 * tokens.SPACE_SM
+
     def resizeEvent(self, event) -> None:
         super().resizeEvent(event)
-        self._update_arrows()
 
     def enterEvent(self, event) -> None:
         super().enterEvent(event)
@@ -168,7 +198,34 @@ class DetailPreviewImage(DetailImageLabel):
     def _update_arrows(self) -> None:
         rectangles = arrow_rects(self.rect())
         visible = self._can_navigate and (self._hovered or self.hasFocus()) and bool(rectangles)
+        if not rectangles:
+            for arrow in self._arrows:
+                arrow.hide()
         for arrow, rect in zip(self._arrows, rectangles):
+            if self._can_remove and rect.intersects(self.remove_button.geometry()):
+                shifted = QtCore.QRect(rect)
+                shifted.moveTop(self.remove_button.y() - rect.height() - tokens.SPACE_SM)
+                if shifted.top() < 0:
+                    shifted.moveTop(max(0, min(self.height() - rect.height(),
+                                              self.remove_button.y() + self.remove_button.height() + tokens.SPACE_SM)))
+                rect = shifted
             arrow.setGeometry(rect)
-        for arrow in self._arrows:
             arrow.setVisible(visible)
+
+    def _update_remove_button(self) -> None:
+        pixmap = self.pixmap()
+        if pixmap is not None and not pixmap.isNull():
+            size = self.remove_button.size()
+            displayed = pixmap.deviceIndependentSize().toSize()
+            left = (self.width() - displayed.width()) // 2
+            x = min(max(left + displayed.width() - size.width() - tokens.SPACE_SM, 0),
+                    max(0, self.width() - size.width()))
+            y = min(max(displayed.height() - size.height() - tokens.SPACE_SM, 0),
+                    max(0, self.height() - size.height()))
+            geometry = QtCore.QRect(x, y, size.width(), size.height())
+            if geometry != self.remove_button.geometry():
+                self.remove_button.setGeometry(geometry)
+        self.remove_button.setVisible(self._can_remove)
+        if self._can_remove:
+            self.remove_button.raise_()
+        self._update_arrows()

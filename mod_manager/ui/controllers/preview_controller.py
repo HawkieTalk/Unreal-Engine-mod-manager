@@ -5,6 +5,7 @@ from ...i18n import t
 from pathlib import Path
 
 from ...dragdrop import read_clipboard_paths
+from ...mod_artwork import mod_image_identity, remove_mod_image
 from ...mods import IMAGE_EXTENSIONS, append_mod_image, replace_mod_cover
 from ...workers import _run_import_batch
 from ..image_clipboard import read_clipboard_image
@@ -80,6 +81,37 @@ class PreviewController:
         files = prompts.choose_files(self.window, t("add_mod_images_title"), _preview_file_filter())
         if files:
             self._apply(tuple(PreviewSource(Path(file)) for file in files), names, add=True)
+
+    def remove(self, mod_name: str, path: Path) -> None:
+        if not self.window._mods_available([mod_name]):
+            return
+        cfg = dict(self.window.cfg)
+        identity = mod_image_identity(cfg, mod_name, path)
+        if identity is None:
+            return
+        if not prompts.ask_yes_no(
+            self.window, t("remove_mod_image"), t("remove_mod_image_confirm", image=path.name), default_no=True,
+        ):
+            return
+        if (not self.window._mods_available([mod_name])
+                or any(cfg.get(key) != self.window.cfg.get(key)
+                       for key in ("active_game_profile_id", "mods_source_dir", "game_mods_dir"))):
+            return
+
+        def worker():
+            return remove_mod_image(cfg, mod_name, path, identity)
+
+        def done(result):
+            removed, message = result
+            if not removed:
+                prompts.show_error(self.window, t("remove_mod_image"), message)
+                return
+            self.window._invalidate_mod_image(mod_name)
+            self.window._set_status(t("mod_image_removed", image=message))
+
+        self.window._run_action(
+            t("removing_mod_image"), worker, done, mod_names=(mod_name,), config=cfg,
+        )
 
     def _apply(self, sources: tuple[PreviewSource, ...], names: list[str] | None = None, *,
                add: bool = False, confirmed: bool = False) -> None:

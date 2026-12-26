@@ -5,9 +5,11 @@ import unittest
 from pathlib import Path
 
 from tests.qt_support import qt_app, qt_available
-from tests.gui_background import InlineRunner
+from tests.gui_background import DeferredRunner, InlineRunner
+from tests.gif_fixture import GIF_BYTES
 
 from mod_manager.models import ModItem
+from mod_manager.artwork import write_artwork
 
 if qt_available():
     from PySide6 import QtCore, QtGui, QtWidgets
@@ -250,6 +252,62 @@ class TileDelegateTest(unittest.TestCase):
 
         self.assertTrue(self.delegate.editorEvent(event, model, option, model.index(0, 0)))
         self.assertEqual(toggled, ["combat.pak"])
+
+    def test_animation_format_uses_async_current_artwork_metadata(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            animated = root / "animated.mmimg"
+            still = root / "still.mmimg"
+            second_frame = GIF_BYTES.index(b"!\xf9\x04\x00\x0a")
+            write_artwork(animated, GIF_BYTES)
+            write_artwork(still, GIF_BYTES[:second_frame] + b";")
+            runner = DeferredRunner()
+            cache = ImageCache(runner, lambda _cfg, _name: None)
+            self.addCleanup(cache.shutdown)
+            self.delegate.image_cache = cache
+            mod = mods()[0]
+            model = ModTableModel()
+            model.set_data([mod], {}, {})
+            index = model.index(0, 0)
+            option = QtWidgets.QStyleOptionViewItem()
+            option.font = self.app.font()
+            option.rect = QtCore.QRect(0, 0, 92, 120)
+            image_rect = self.delegate._image_rect(self.delegate._content_rect(option))
+            size = image_rect.size()
+            self.delegate.set_artwork({mod.name: (animated, still)})
+
+            def render_tile():
+                image = QtGui.QImage(option.rect.size(), QtGui.QImage.Format_ARGB32)
+                image.fill(QtCore.Qt.transparent)
+                painter = QtGui.QPainter(image)
+                self.delegate.paint(painter, option, index)
+                painter.end()
+                return image
+
+            self.assertTrue(self.delegate._pixmap_for(mod, size).isNull())
+            self.assertIsNone(self.delegate._animated_preview_format(mod, size))
+            runner.complete()
+            self.assertEqual(self.delegate._animated_preview_format(mod, size), "GIF")
+            animated_tile = render_tile()
+            badge = self.delegate._format_badge_rect(image_rect, "GIF", option.font)
+
+            self.delegate.advance_image(index, 1)
+            self.assertTrue(self.delegate._pixmap_for(mod, size).isNull())
+            self.assertIsNone(self.delegate._animated_preview_format(mod, size))
+            runner.complete()
+            self.assertIsNone(self.delegate._animated_preview_format(mod, size))
+            still_tile = render_tile()
+            changed = [
+                QtCore.QPoint(x, y)
+                for y in range(option.rect.height())
+                for x in range(option.rect.width())
+                if animated_tile.pixelColor(x, y) != still_tile.pixelColor(x, y)
+            ]
+            self.assertTrue(changed)
+            self.assertTrue(all(badge.contains(point) for point in changed))
+
+            self.delegate.clear_cache(mod.name)
+            self.assertIsNone(self.delegate._animated_preview_format(mod, size))
 
 
 @unittest.skipUnless(qt_available(), "PySide6 is not installed")

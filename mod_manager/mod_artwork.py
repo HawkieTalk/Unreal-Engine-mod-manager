@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import os
+import stat
 from pathlib import Path
 
 from .artwork import ARTWORK_SUFFIX, read_artwork, write_artwork, write_temporary_artwork
@@ -84,6 +85,50 @@ def mod_image_paths(cfg: dict, mod_name: str) -> tuple[Path, ...]:
 
 def mod_image_path(cfg: dict, mod_name: str) -> Path | None:
     return next(iter(mod_image_paths(cfg, mod_name)), None)
+
+
+def mod_image_identity(cfg: dict, mod_name: str, path: Path) -> tuple[int, int, int, int] | None:
+    target = Path(path)
+    if not _is_external_mod_image(cfg, mod_name, target):
+        return None
+    try:
+        metadata = target.lstat()
+    except OSError:
+        return None
+    if not stat.S_ISREG(metadata.st_mode):
+        return None
+    return metadata.st_dev, metadata.st_ino, metadata.st_size, metadata.st_mtime_ns
+
+
+def _is_external_mod_image(cfg: dict, mod_name: str, path: Path) -> bool:
+    try:
+        root = _source_root(cfg)
+        _validate_mod_name(mod_name)
+        _require_directory(root / IMAGES_DIRECTORY)
+        cover = _external_cover(root, mod_name)
+        if cover == path:
+            return True
+        return path in gallery_images(gallery_directory(root, mod_name))
+    except (OSError, ValueError):
+        return False
+
+
+def is_external_mod_image(cfg: dict, mod_name: str, path: Path | None) -> bool:
+    return path is not None and mod_image_identity(cfg, mod_name, path) is not None
+
+
+def remove_mod_image(
+    cfg: dict, mod_name: str, path: Path, identity: tuple[int, int, int, int] | None,
+) -> tuple[bool, str]:
+    target = Path(path)
+    current = mod_image_identity(cfg, mod_name, target)
+    if identity is None or current is None or current != identity:
+        return False, t("mod_image_remove_stale")
+    try:
+        target.unlink()
+    except OSError as exc:
+        return False, str(exc)
+    return True, target.name
 
 
 def _source_bytes(src: Path | bytes) -> bytes:

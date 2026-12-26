@@ -5,6 +5,7 @@ from time import monotonic_ns
 
 from PySide6 import QtCore
 
+from ...mod_artwork import is_external_mod_image
 from ...settings_schema import mod_image_interval_seconds
 from ..theme import tokens
 from ..widgets.detail_view import DetailGalleryPreview, DetailPreviewImage
@@ -27,6 +28,7 @@ class DetailCarouselController(QtCore.QObject):
         self.mod_name = None
         self.cursor = None
         self._displayed_path: Path | None = None
+        self._removal_state: tuple[str, Path | None, bool] | None = None
         self._unreadable_thumbnails: set[Path] = set()
         self._loaded = False
         self._refreshing = False
@@ -52,6 +54,7 @@ class DetailCarouselController(QtCore.QObject):
         self.preview = preview
         self.image = image
         image.imageRequested.connect(self.advance)
+        image.imageRemoveRequested.connect(self._remove_displayed_image)
         image.installEventFilter(self)
         self.panel.add_widget(preview)
         self.thumbnails = preview.thumbnails if isinstance(preview, DetailGalleryPreview) else None
@@ -70,11 +73,13 @@ class DetailCarouselController(QtCore.QObject):
         image, self.image = self.image, None
         thumbnails, self.thumbnails = self.thumbnails, None
         self._displayed_path = None
+        self._removal_state = None
         self.window.images.clear_detail()
         if image is not None:
             image.stop_animation()
             image.removeEventFilter(self)
             image.imageRequested.disconnect(self.advance)
+            image.imageRemoveRequested.disconnect(self._remove_displayed_image)
         if thumbnails is not None:
             thumbnails.capacityChanged.disconnect(self.refresh)
             thumbnails.frameRequested.disconnect(self.select)
@@ -92,6 +97,13 @@ class DetailCarouselController(QtCore.QObject):
         self.mod_name = None
         self.cursor = None
         self._loaded = False
+        self._removal_state = None
+        if self.image is not None:
+            self.image.set_removal_available(False)
+
+    def _remove_displayed_image(self) -> None:
+        if self.mod_name is not None and self._displayed_path is not None:
+            self.window.previews.remove(self.mod_name, self._displayed_path)
 
     def eventFilter(self, obj, event) -> bool:
         kind = event.type()
@@ -173,6 +185,11 @@ class DetailCarouselController(QtCore.QObject):
             self.image.set_navigation_available(self.cursor.can_navigate)
             if self._loaded:
                 self._displayed_path = self.cursor.path
+                state = (self.mod_name, self._displayed_path)
+                if self._removal_state is None or self._removal_state[:2] != state:
+                    available = is_external_mod_image(self.window.cfg, self.mod_name, self._displayed_path)
+                    self._removal_state = (*state, available)
+                self.image.set_removal_available(self._removal_state[2])
                 self.image.show()
                 if self.image.show_frame(pixmap, self.window.images.detail_gif()):
                     self.panel.rescale_images()
@@ -182,6 +199,7 @@ class DetailCarouselController(QtCore.QObject):
                     else:
                         self.window.motion.fade_in(self.image)
             elif pixmap is not None:
+                self.image.set_removal_available(False)
                 self._remove_image()
             self._refresh_thumbnails()
             self._sync_playback()

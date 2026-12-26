@@ -6,6 +6,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from mod_manager.artwork import ARTWORK_SUFFIX, read_artwork
+from mod_manager.mod_artwork import mod_image_identity, remove_mod_image
 from mod_manager.install_conflicts import plan_install_conflicts
 from mod_manager.models import ModItem
 from mod_manager.mods import (
@@ -223,6 +224,75 @@ class DiscoverModsTests(unittest.TestCase):
         self.assertEqual(mod_image_paths(cfg, name), original)
         self.assertEqual([read_artwork(path) for path in original], [b"new first image", b"second image"])
         self.assertEqual(internal.read_bytes(), b"internal icon")
+
+    def test_removing_external_artwork_reveals_the_next_gallery_image(self):
+        cfg = self._cfg()
+        name = "weapon.pak"
+        first = self.src / "images" / f"{name}{ARTWORK_SUFFIX}"
+        first.parent.mkdir()
+        second = first.parent / ".gallery" / name / f"1{ARTWORK_SUFFIX}"
+        second.parent.mkdir(parents=True)
+        first.write_bytes(b"cover")
+        second.write_bytes(b"slide")
+        identity = mod_image_identity(cfg, name, first)
+
+        self.assertIsNotNone(identity)
+        self.assertEqual(remove_mod_image(cfg, name, first, identity), (True, first.name))
+        self.assertEqual(mod_image_paths(cfg, name), (second,))
+
+    def test_removing_internal_icon_or_replaced_artwork_is_rejected(self):
+        cfg = self._cfg(mod_icon_path="icon.png")
+        name = "FolderMod"
+        folder = self.src / name
+        folder.mkdir()
+        icon = folder / "icon.png"
+        icon.write_bytes(b"internal icon")
+        identity = mod_image_identity(cfg, name, icon)
+        self.assertIsNone(identity)
+        removed, _message = remove_mod_image(cfg, name, icon, identity)
+        self.assertFalse(removed)
+        self.assertEqual(icon.read_bytes(), b"internal icon")
+
+        cover = self.src / "images" / f"{name}{ARTWORK_SUFFIX}"
+        cover.parent.mkdir()
+        cover.write_bytes(b"old")
+        captured = mod_image_identity(cfg, name, cover)
+        self.assertIsNotNone(captured)
+        cover.write_bytes(b"replacement")
+
+        removed, message = remove_mod_image(cfg, name, cover, captured)
+
+        self.assertFalse(removed)
+        self.assertTrue(cover.exists())
+        self.assertEqual(cover.read_bytes(), b"replacement")
+
+    def test_artwork_remove_failure_preserves_the_file(self):
+        cfg = self._cfg()
+        cover = self.src / "images" / "weapon.pak.mmimg"
+        cover.parent.mkdir()
+        cover.write_bytes(b"preview")
+        identity = mod_image_identity(cfg, "weapon.pak", cover)
+
+        with patch("mod_manager.mod_artwork.Path.unlink", side_effect=PermissionError("locked")):
+            removed, message = remove_mod_image(cfg, "weapon.pak", cover, identity)
+
+        self.assertFalse(removed)
+        self.assertIn("locked", message)
+        self.assertEqual(cover.read_bytes(), b"preview")
+
+    def test_artwork_remove_rejects_a_linked_images_root(self):
+        cfg = self._cfg()
+        cover = self.src / "images" / "weapon.pak.mmimg"
+        cover.parent.mkdir()
+        cover.write_bytes(b"preview")
+
+        with patch("mod_manager.mod_artwork.is_junction", return_value=True):
+            identity = mod_image_identity(cfg, "weapon.pak", cover)
+            removed, _message = remove_mod_image(cfg, "weapon.pak", cover, identity)
+
+        self.assertIsNone(identity)
+        self.assertFalse(removed)
+        self.assertEqual(cover.read_bytes(), b"preview")
 
     def test_gallery_rejects_a_name_outside_the_mod_source(self):
         cfg = self._cfg()

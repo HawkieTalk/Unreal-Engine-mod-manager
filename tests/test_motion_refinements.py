@@ -423,7 +423,7 @@ class PreviewPrefetchTests(WindowTestCase):
         cache.request(self.cfg, "selected", size, priority=True)
         order = []
         with patch("mod_manager.ui.image_cache.decode_image", side_effect=lambda cfg, key, path: (
-                order.append(key.name) or QtGui.QImage(20, 20, QtGui.QImage.Format_ARGB32))):
+                order.append(key.name) or QtGui.QImage(20, 20, QtGui.QImage.Format_ARGB32), None, None)):
             while runner.jobs:
                 self.assertLessEqual(len(runner.jobs), tokens.IMAGE_WORKERS)
                 self.assertLessEqual(len(cache._pending), tokens.IMAGE_PENDING_LIMIT)
@@ -443,7 +443,7 @@ class PreviewPrefetchTests(WindowTestCase):
         cache.set_tile_window(self.cfg, [(f"new-{index}", size) for index in range(10)])
         order = []
         with patch("mod_manager.ui.image_cache.decode_image", side_effect=lambda cfg, key, path: (
-                order.append(key.name) or QtGui.QImage())):
+                order.append(key.name) or QtGui.QImage(), None, None)):
             while runner.jobs:
                 runner.complete()
         self.assertEqual(set(order), {"old-0", "old-1", *(f"new-{index}" for index in range(10))})

@@ -205,6 +205,7 @@ Hover over an image in **Details** or on a Library tile to see the navigation ar
 The archive manager accepts one preview per mod during import. Add more in the Library after importing.
 Animated GIFs play in the main **Details** preview using the GIF frame delays and loop count. The carousel still switches images at the configured interval. Library tiles, thumbnails, and image assignment dialogs show the first frame.
 New GIFs added from files in the Library or archive manager keep their frames in `.mmimg`. If an earlier import saved your GIF as a still image, add the original GIF again to restore animation.
+In **Details**, use the trash button at the lower right to remove the displayed preview, including a legacy cover, after confirmation. The rest of the gallery stays available. Library tiles keep a still preview and show the format at the lower left for multi-frame animations.
 
 </details>
 

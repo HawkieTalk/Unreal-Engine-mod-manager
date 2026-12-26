@@ -196,6 +196,9 @@ def button_surface(palette, variant, enabled, checked, hovered, pressed, focused
     if variant == "primary":
         background = palette.accent_border if hovered else palette.accent
         border, foreground = palette.accent, palette.accent_text
+    if variant == "danger" and hovered:
+        background = blend(palette.state_bad, palette.panel, 0.22)
+        border = palette.state_bad
     if focused:
         border = palette.accent
     if not enabled:

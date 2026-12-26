@@ -55,6 +55,13 @@ def gif_payload(reader: QtGui.QImageReader) -> bytes | None:
     return payload or None
 
 
+def animated_format(reader: QtGui.QImageReader) -> str | None:
+    image_format = bytes(reader.format()).decode("ascii", "replace").upper()
+    if image_format and reader.supportsAnimation() and reader.imageCount() > 1:
+        return image_format
+    return None
+
+
 def read_image_payload(reader: QtGui.QImageReader, error: str) -> tuple[QtGui.QImage, bytes]:
     payload = gif_payload(reader)
     image = reader.read()

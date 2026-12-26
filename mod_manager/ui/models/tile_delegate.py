@@ -140,6 +140,13 @@ class TileDelegate(QtWidgets.QStyledItemDelegate):
             painter.drawPixmap(image_rect, pixmap)
             painter.restore()
 
+        format_name = self._animated_preview_format(mod, image_rect.size()) if not pixmap.isNull() else None
+        if format_name:
+            badge = self._format_badge_rect(image_rect, format_name, option.font)
+            self._draw_badge(painter, badge, qcolor(self.palette_colors.panel))
+            painter.setPen(qcolor(self.palette_colors.fg))
+            painter.drawText(badge, QtCore.Qt.AlignCenter, format_name)
+
         accent = self.accent_color
         foreground = self.badge_foreground
         if mod.installed:
@@ -273,6 +280,18 @@ class TileDelegate(QtWidgets.QStyledItemDelegate):
         pad = tokens.TILE_CONTENT_PAD
         return QtCore.QRect(rect.left() + pad, image_rect.bottom() + pad, rect.width() - pad * 2, tokens.TILE_BADGE_HEIGHT)
 
+    def _format_badge_rect(self, image_rect: QtCore.QRect, format_name: str, font: QtGui.QFont) -> QtCore.QRect:
+        width = max(
+            tokens.TILE_LABEL_BADGE_MIN_WIDTH,
+            QtGui.QFontMetrics(font).horizontalAdvance(format_name) + tokens.TILE_LABEL_BADGE_PADDING,
+        )
+        return QtCore.QRect(
+            image_rect.left() + tokens.TILE_BADGE_MARGIN,
+            image_rect.bottom() - tokens.TILE_BADGE_MARGIN - tokens.TILE_BADGE_HEIGHT + 1,
+            width,
+            tokens.TILE_BADGE_HEIGHT,
+        )
+
     def _favorite_rect(self, image_rect: QtCore.QRect) -> QtCore.QRect:
         size = min(tokens.FAVORITE_HIT_SIZE, image_rect.height())
         return QtCore.QRect(
@@ -346,3 +365,10 @@ class TileDelegate(QtWidgets.QStyledItemDelegate):
         else:
             pixmap = self.image_cache.request(self.cfg, mod.name, size, cover=True)
         return pixmap if pixmap is not None else QtGui.QPixmap()
+
+    def _animated_preview_format(self, mod: ModItem, size: QtCore.QSize) -> str | None:
+        if self.image_cache is None:
+            return None
+        cursor = self._image_cursor(mod.name)
+        path = cursor.path if cursor else None
+        return self.image_cache.animation_format(self.cfg, mod.name, size, cover=True, path=path)

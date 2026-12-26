@@ -7,7 +7,7 @@ from pathlib import Path
 
 from PySide6 import QtCore, QtGui
 
-from .image_io import gif_payload, image_reader
+from .image_io import animated_format, gif_payload, image_reader
 from .theme import tokens
 
 
@@ -30,32 +30,33 @@ class CachedImage:
     pixmap: QtGui.QPixmap
     cost: int
     gif: bytes | None
+    animation_format: str | None
 
 
-def decode_image(cfg, key: ImageKey, path_for) -> QtGui.QImage:
-    image, _gif = _decode_image(cfg, key, path_for)
-    return image
+def decode_image(cfg, key: ImageKey, path_for) -> tuple[QtGui.QImage, bytes | None, str | None]:
+    return _decode_image(cfg, key, path_for)
 
 
-def _decode_image(cfg, key: ImageKey, path_for) -> tuple[QtGui.QImage, bytes | None]:
+def _decode_image(cfg, key: ImageKey, path_for) -> tuple[QtGui.QImage, bytes | None, str | None]:
     path = key.path if key.path is not None else path_for(cfg, key.name)
     if path is None:
-        return QtGui.QImage(), None
+        return QtGui.QImage(), None, None
     target = QtCore.QSize(key.width, key.height)
     aspect = QtCore.Qt.KeepAspectRatioByExpanding if key.cover else QtCore.Qt.KeepAspectRatio
     with image_reader(path) as reader:
+        format_name = animated_format(reader) if key.cover else None
         gif = gif_payload(reader) if key.animate else None
         source = reader.size()
         if source.isValid():
             reader.setScaledSize(source.scaled(target, aspect))
         image = reader.read()
     if image.isNull():
-        return image, None
+        return image, None, None
     image = image.scaled(target, aspect, QtCore.Qt.SmoothTransformation)
     if key.cover:
         image = image.copy((image.width() - target.width()) // 2,
                            (image.height() - target.height()) // 2, target.width(), target.height())
-    return image, gif
+    return image, gif, format_name
 
 
 class ImageCache(QtCore.QObject):
@@ -138,6 +139,11 @@ class ImageCache(QtCore.QObject):
         entry = self._oversize_detail or self._cache.get(self._detail_key)
         return entry.gif if entry is not None else None
 
+    def animation_format(self, cfg, name: str, size: QtCore.QSize, *, cover=False,
+                         path: Path | None = None) -> str | None:
+        entry = self._cache.get(self._key(cfg, name, size, cover, path))
+        return entry.animation_format if entry is not None else None
+
     def clear_detail(self) -> None:
         self._detail_key = None
         self._oversize_detail = None
@@ -150,7 +156,7 @@ class ImageCache(QtCore.QObject):
             slot = next(slot for slot in range(tokens.IMAGE_WORKERS) if slot not in self._active.values())
             self._active[key] = slot
             self.runner.background(
-                lambda cfg=cfg, key=key: (_decode_image if key.animate else decode_image)(cfg, key, self.path_for),
+                lambda cfg=cfg, key=key: decode_image(cfg, key, self.path_for),
                 lambda result, error, key=key: self._completed(key, result, error),
                 file_key=f"image-{slot}",
             )
@@ -162,11 +168,13 @@ class ImageCache(QtCore.QObject):
         if key.generation == self._generation and key.revision == self._revisions.get(key.name, 0):
             if key in self._tiles:
                 self._tile_done.add(key)
-            image, gif = result if error is None and key.animate else (result, None)
+            image, gif, format_name = result if error is None else (QtGui.QImage(), None, None)
+            if not key.animate:
+                gif = None
             pixmap = QtGui.QPixmap.fromImage(image) if error is None else QtGui.QPixmap()
             cost = max(1, pixmap.width() * pixmap.height() * max(1, pixmap.depth() // 8))
             cost += len(gif) if gif is not None else 0
-            entry = CachedImage(pixmap, cost, gif)
+            entry = CachedImage(pixmap, cost, gif, format_name)
             if cost <= tokens.IMAGE_CACHE_BYTES:
                 self._cache[key] = entry
                 self._bytes += cost

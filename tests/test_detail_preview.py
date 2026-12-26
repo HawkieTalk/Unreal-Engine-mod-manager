@@ -11,10 +11,11 @@ from shiboken6 import isValid
 
 from mod_manager.artwork import write_artwork
 from mod_manager.i18n import t
+from mod_manager.mod_artwork import mod_image_paths
 from mod_manager.settings_schema import MOD_IMAGE_INTERVAL
 from mod_manager.ui.controllers.detail_carousel_controller import NANOSECONDS_PER_MILLISECOND
 from mod_manager.ui.theme import tokens
-from mod_manager.ui.theme.colors import build_palette
+from mod_manager.ui.theme.colors import blend, build_palette, button_surface, color_channels
 from mod_manager.ui.theme.stylesheet import build_stylesheet
 from mod_manager.ui.widgets.detail_thumbnail_gallery import DetailThumbnailButton
 from mod_manager.ui.widgets.detail_view import DetailImageLabel, DetailPanel
@@ -72,6 +73,16 @@ class DetailPreviewTests(unittest.TestCase):
         pixels = pixmap.toImage()
         self.assertEqual(pixels.pixelColor(0, 0), QtGui.QColor("red"))
         self.assertEqual(pixels.pixelColor(pixels.width() - 1, pixels.height() - 1), QtGui.QColor("blue"))
+
+    def test_danger_button_hover_uses_red_surface_in_both_themes(self):
+        for mode in ("light", "dark"):
+            with self.subTest(mode=mode):
+                palette = build_palette(mode)
+                background, border, _foreground = button_surface(
+                    palette, "danger", True, False, True, False, False,
+                )
+                self.assertEqual(background, color_channels(blend(palette.state_bad, palette.panel, 0.22)))
+                self.assertEqual(border, color_channels(palette.state_bad))
 
     def test_small_images_enlarge_beyond_old_height_limit_without_cropping(self):
         for size in ((80, 160), (160, 80), (80, 80)):
@@ -266,6 +277,109 @@ class LibraryCarouselTests(WindowTestCase):
         self.select_mod_rows(0)
         settle(self.qt_app)
         return self.window.detail_carousel.image
+
+    def owned_gallery(self, image_size=(48, 48)):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        root = Path(directory.name)
+        images = root / "images"
+        gallery = images / ".gallery" / self.mods[0].name
+        gallery.mkdir(parents=True)
+        paths = (images / f"{self.mods[0].name}.mmimg", gallery / f"1.mmimg")
+        for path, color in zip(paths, ("red", "blue")):
+            raw = root / f"{color}.png"
+            image = QtGui.QPixmap(*image_size)
+            image.fill(QtGui.QColor(color))
+            self.assertTrue(image.save(str(raw)))
+            write_artwork(path, raw.read_bytes())
+        self.window.cfg["mods_source_dir"] = str(root)
+        return paths
+
+    def test_owned_preview_delete_button_is_always_visible_at_image_bottom_right(self):
+        paths = self.owned_gallery()
+        image = self.show_gallery_paths(paths)
+        button = image.remove_button
+
+        self.assertTrue(button.isVisible())
+        self.assertEqual(button.accessibleName(), t("remove_mod_image"))
+        self.assertGreaterEqual(button.x(), 0)
+        self.assertGreaterEqual(button.y(), 0)
+        self.assertLessEqual(button.geometry().right(), image.width() - tokens.SPACE_SM)
+        self.assertLessEqual(button.geometry().bottom(), image.height() - tokens.SPACE_SM)
+        pixmap = image.pixmap()
+        left = (image.width() - pixmap.deviceIndependentSize().toSize().width()) // 2
+        self.assertGreaterEqual(button.x(), left)
+        for mode in ("light", "dark"):
+            self.window.theme.cfg["gui_theme"] = mode
+            self.window.theme.apply()
+            settle(self.qt_app)
+            QtTest.QTest.mouseMove(button, button.rect().center())
+            settle(self.qt_app)
+            feedback = button._motion_feedback
+            self.assertTrue(feedback.hovered)
+            self.assertEqual(feedback.surface, button_surface(
+                self.window.theme.palette, "danger", True, False, True, False, False,
+            ))
+
+    def test_internal_preview_icon_does_not_show_artwork_removal(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        icon = Path(directory.name) / "internal-icon.png"
+        self.assertTrue(artwork(48, 48).save(str(icon)))
+
+        image = self.show_gallery_paths((icon,))
+
+        self.assertFalse(image.remove_button.isVisible())
+
+    def test_panorama_preview_reserves_a_clickable_remove_button_height(self):
+        paths = self.owned_gallery((600, 12))
+        image = self.show_gallery_paths(paths)
+        button = image.remove_button
+
+        self.assertTrue(button.isVisible())
+        self.assertGreaterEqual(image.height(), button.height() + 2 * tokens.SPACE_SM)
+        self.assertLessEqual(button.geometry().bottom(), image.height() - tokens.SPACE_SM)
+        pixmap = image.pixmap()
+        expected_height = round(pixmap.width() * 12 / 600)
+        self.assertLessEqual(abs(pixmap.height() - expected_height), 1)
+
+    def test_confirmed_preview_delete_removes_only_the_captured_slide_and_refreshes_details(self):
+        paths = self.owned_gallery()
+        image = self.show_gallery_paths(paths)
+        selected = paths[0]
+        initial_snapshot = self.window.library.snapshot
+
+        def refreshed_snapshot(cfg):
+            return replace(initial_snapshot, artwork={self.mods[0].name: mod_image_paths(cfg, self.mods[0].name)})
+
+        def confirm_after_navigation(*_args, **_kwargs):
+            image.imageRequested.emit(1)
+            return True
+
+        with patch("mod_manager.ui.dialogs.prompts.ask_yes_no", side_effect=confirm_after_navigation) as confirm, patch(
+            "mod_manager.ui.controllers.library_controller.load_library_snapshot", side_effect=refreshed_snapshot,
+        ):
+            image.remove_button.click()
+
+        confirm.assert_called_once_with(
+            self.window, t("remove_mod_image"), t("remove_mod_image_confirm", image=selected.name), default_no=True,
+        )
+        self.assertFalse(selected.exists())
+        self.assertTrue(paths[1].exists())
+        self.assertEqual(self.window.detail_carousel.cursor.paths, (paths[1],))
+        self.assertEqual(self.window.detail_carousel._displayed_path, paths[1])
+        self.assertTrue(self.window.detail_carousel.image.remove_button.isVisible())
+
+    def test_cancelled_preview_delete_keeps_artwork_and_current_frame(self):
+        paths = self.owned_gallery()
+        image = self.show_gallery_paths(paths)
+        selected = paths[0]
+        with patch("mod_manager.ui.dialogs.prompts.ask_yes_no", return_value=False) as confirm:
+            image.remove_button.click()
+
+        confirm.assert_called_once()
+        self.assertTrue(selected.exists())
+        self.assertEqual(self.window.detail_carousel._displayed_path, selected)
 
     def assert_frame(self, image, color: str) -> None:
         self.assertFalse(image.pixmap().isNull())
@@ -471,7 +585,10 @@ class LibraryCarouselTests(WindowTestCase):
         self.assertTrue(timer.isActive())
         self.assertEqual(timer.interval(), 5000)
 
-        previous, following = image.findChildren(QtWidgets.QPushButton)
+        previous = next(button for button in image.findChildren(QtWidgets.QPushButton)
+                        if button.accessibleName() == t("previous_mod_image"))
+        following = next(button for button in image.findChildren(QtWidgets.QPushButton)
+                         if button.accessibleName() == t("next_mod_image"))
         self.assertFalse(following.isVisible())
         QtTest.QTest.mouseMove(image, image.rect().center())
         self.assertTrue(previous.isVisible())
