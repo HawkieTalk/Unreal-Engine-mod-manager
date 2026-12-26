@@ -2,12 +2,12 @@ from __future__ import annotations
 
 from collections import OrderedDict
 from copy import deepcopy
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 
 from PySide6 import QtCore, QtGui
 
-from .image_io import image_reader
+from .image_io import gif_payload, image_reader
 from .theme import tokens
 
 
@@ -22,26 +22,40 @@ class ImageKey:
     height: int
     cover: bool
     path: Path | None = None
+    animate: bool = False
+
+
+@dataclass(frozen=True)
+class CachedImage:
+    pixmap: QtGui.QPixmap
+    cost: int
+    gif: bytes | None
 
 
 def decode_image(cfg, key: ImageKey, path_for) -> QtGui.QImage:
+    image, _gif = _decode_image(cfg, key, path_for)
+    return image
+
+
+def _decode_image(cfg, key: ImageKey, path_for) -> tuple[QtGui.QImage, bytes | None]:
     path = key.path if key.path is not None else path_for(cfg, key.name)
     if path is None:
-        return QtGui.QImage()
+        return QtGui.QImage(), None
     target = QtCore.QSize(key.width, key.height)
     aspect = QtCore.Qt.KeepAspectRatioByExpanding if key.cover else QtCore.Qt.KeepAspectRatio
     with image_reader(path) as reader:
+        gif = gif_payload(reader) if key.animate else None
         source = reader.size()
         if source.isValid():
             reader.setScaledSize(source.scaled(target, aspect))
         image = reader.read()
     if image.isNull():
-        return image
+        return image, None
     image = image.scaled(target, aspect, QtCore.Qt.SmoothTransformation)
     if key.cover:
         image = image.copy((image.width() - target.width()) // 2,
                            (image.height() - target.height()) // 2, target.width(), target.height())
-    return image
+    return image, gif
 
 
 class ImageCache(QtCore.QObject):
@@ -61,15 +75,17 @@ class ImageCache(QtCore.QObject):
         self._revisions = {}
         self._bytes = 0
         self._closed = False
+        self._detail_key: ImageKey | None = None
+        self._oversize_detail: CachedImage | None = None
 
     @property
     def byte_count(self) -> int:
         return self._bytes
 
-    def _key(self, cfg, name, size, cover, path=None):
+    def _key(self, cfg, name, size, cover, path=None, animate=False):
         return ImageKey(self._generation, self._revisions.get(name, 0),
                         str(cfg.get("active_game_profile_id") or ""), str(cfg.get("mods_source_dir") or ""),
-                        name, max(1, size.width()), max(1, size.height()), cover, path)
+                        name, max(1, size.width()), max(1, size.height()), cover, path, animate)
 
     def set_tile_window(self, cfg, requests):
         snapshot = deepcopy(cfg)
@@ -88,12 +104,17 @@ class ImageCache(QtCore.QObject):
             if key not in self._cache and key not in self._active and key not in self._tile_done:
                 self._pending.setdefault(key, cfg)
 
-    def request(self, cfg, name: str, size: QtCore.QSize, *, cover=False, priority=False, path: Path | None = None):
-        key = self._key(cfg, name, size, cover, path)
+    def request(self, cfg, name: str, size: QtCore.QSize, *, cover=False, priority=False,
+                path: Path | None = None, animate=False):
+        key = self._key(cfg, name, size, cover, path, animate)
+        if animate and key != self._detail_key:
+            self.clear_detail()
+            self._detail_key = key
+        if key == self._detail_key and self._oversize_detail is not None:
+            return self._oversize_detail.pixmap
         if key in self._cache:
-            pixmap, _cost = self._cache[key]
             self._cache.move_to_end(key)
-            return pixmap
+            return self._cache[key].pixmap
         if self._closed:
             return None
         if key not in self._active:
@@ -109,7 +130,17 @@ class ImageCache(QtCore.QObject):
                 self._pending.pop(discarded)
                 self._priority.discard(discarded)
             self._dispatch()
-        return self._cache.get(key, (None, 0))[0]
+        entry = self._oversize_detail if key == self._detail_key else None
+        entry = entry or self._cache.get(key)
+        return entry.pixmap if entry is not None else None
+
+    def detail_gif(self) -> bytes | None:
+        entry = self._oversize_detail or self._cache.get(self._detail_key)
+        return entry.gif if entry is not None else None
+
+    def clear_detail(self) -> None:
+        self._detail_key = None
+        self._oversize_detail = None
 
     def _dispatch(self) -> None:
         self._fill_tiles()
@@ -118,34 +149,42 @@ class ImageCache(QtCore.QObject):
             self._priority.discard(key)
             slot = next(slot for slot in range(tokens.IMAGE_WORKERS) if slot not in self._active.values())
             self._active[key] = slot
-            self.runner.background(lambda cfg=cfg, key=key: decode_image(cfg, key, self.path_for),
-                                   lambda image, error, key=key: self._completed(key, image, error),
-                                   file_key=f"image-{slot}")
+            self.runner.background(
+                lambda cfg=cfg, key=key: (_decode_image if key.animate else decode_image)(cfg, key, self.path_for),
+                lambda result, error, key=key: self._completed(key, result, error),
+                file_key=f"image-{slot}",
+            )
 
-    def _completed(self, key, image, error) -> None:
+    def _completed(self, key, result, error) -> None:
         self._active.pop(key, None)
         if self._closed:
             return
         if key.generation == self._generation and key.revision == self._revisions.get(key.name, 0):
             if key in self._tiles:
                 self._tile_done.add(key)
+            image, gif = result if error is None and key.animate else (result, None)
             pixmap = QtGui.QPixmap.fromImage(image) if error is None else QtGui.QPixmap()
             cost = max(1, pixmap.width() * pixmap.height() * max(1, pixmap.depth() // 8))
+            cost += len(gif) if gif is not None else 0
+            entry = CachedImage(pixmap, cost, gif)
             if cost <= tokens.IMAGE_CACHE_BYTES:
-                self._cache[key] = (pixmap, cost)
+                self._cache[key] = entry
                 self._bytes += cost
                 while self._bytes > tokens.IMAGE_CACHE_BYTES or len(self._cache) > tokens.IMAGE_CACHE_ENTRIES:
-                    _old, (_pixmap, old_cost) = self._cache.popitem(last=False)
-                    self._bytes -= old_cost
+                    _old, evicted = self._cache.popitem(last=False)
+                    self._bytes -= evicted.cost
+            elif key == self._detail_key:
+                self._oversize_detail = entry
             self.ready.emit(key)
         self._dispatch()
 
     def invalidate(self, name: str) -> None:
         self._revisions[name] = self._revisions.get(name, 0) + 1
+        if self._detail_key is not None and self._detail_key.name == name:
+            self.clear_detail()
         for key in list(self._cache):
             if key.name == name:
-                _pixmap, cost = self._cache.pop(key)
-                self._bytes -= cost
+                self._bytes -= self._cache.pop(key).cost
         for key in list(self._pending):
             if key.name == name:
                 self._pending.pop(key)
@@ -154,11 +193,11 @@ class ImageCache(QtCore.QObject):
         self._tile_done = {key for key in self._tile_done if key.name != name}
 
     def _key_for_revision(self, key):
-        return ImageKey(key.generation, self._revisions.get(key.name, 0), key.profile, key.source,
-                        key.name, key.width, key.height, key.cover, key.path)
+        return replace(key, revision=self._revisions.get(key.name, 0))
 
     def reset(self) -> None:
         self._generation += 1
+        self.clear_detail()
         self._cache.clear()
         self._pending.clear()
         self._priority.clear()

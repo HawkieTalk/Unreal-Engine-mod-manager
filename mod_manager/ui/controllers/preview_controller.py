@@ -9,15 +9,16 @@ from ...mods import IMAGE_EXTENSIONS, append_mod_image, replace_mod_cover
 from ...workers import _run_import_batch
 from ..image_clipboard import read_clipboard_image
 from ..dialogs import prompts
-from ..image_io import encode_png, read_preview_image
+from ..image_io import image_reader, read_image_payload, read_preview_image
 from ..image_source import PreviewSource, clipboard_source
 
 
 def prepare_preview_image(path: Path) -> bytes:
-    image = read_preview_image(path)
+    with image_reader(path) as reader:
+        image, payload = read_image_payload(reader, t("cannot_prepare_the_preview_image"))
     if image.isNull():
         raise ValueError(t("mod_image_unreadable", image=path.name))
-    return encode_png(image, t("cannot_prepare_the_preview_image"))
+    return payload
 
 
 def run_library_import_batch(cfg: dict, tasks: list) -> tuple:

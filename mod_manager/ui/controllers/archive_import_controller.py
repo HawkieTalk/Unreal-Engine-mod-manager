@@ -19,7 +19,7 @@ from ...import_preview import destination_rows
 from ..dialogs import prompts
 from ..dialogs.archive_import import ArchiveImportDialog
 from ..dialogs.base import show_dialog
-from ..image_io import encode_png, read_preview_image
+from ..image_io import encode_png, image_reader, read_image_payload
 from ..widgets.drop_target import QtWindowsDropTarget, dropped_paths
 
 
@@ -197,12 +197,18 @@ class ArchiveImportController(QtCore.QObject):
         if archive is None or archive.mode != "separate" or not 0 <= row < len(archive.units):
             self.dialog.status.setText(t('switch_to_separate_mode_and_select_a_mod_before_assigning_an_image'))
             return
-        image = source if isinstance(source, QtGui.QImage) else read_preview_image(source)
-        if image.isNull():
-            self.dialog.status.setText(t('this_image_could_not_be_read_the_mod_can_still_be_imported'))
-            return
         try:
-            data = encode_png(image, t('cannot_prepare_the_preview_image'))
+            if isinstance(source, QtGui.QImage):
+                image = source
+                data = None
+            else:
+                with image_reader(source) as reader:
+                    image, data = read_image_payload(reader, t('cannot_prepare_the_preview_image'))
+            if image.isNull():
+                self.dialog.status.setText(t('this_image_could_not_be_read_the_mod_can_still_be_imported'))
+                return
+            if data is None:
+                data = encode_png(image, t('cannot_prepare_the_preview_image'))
             target = write_temporary_artwork(data, prefix="preview-", directory=Path(self.assets.name))
         except OSError as exc:
             self.dialog.status.setText(t('cannot_assign_preview_value0', value0=f'{exc}'))

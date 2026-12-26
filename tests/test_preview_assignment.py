@@ -7,12 +7,13 @@ from unittest.mock import Mock, patch
 
 from PySide6 import QtCore, QtGui, QtTest
 
-from mod_manager.artwork import ARTWORK_SUFFIX, write_temporary_artwork
+from mod_manager.artwork import ARTWORK_SUFFIX, read_artwork, write_temporary_artwork
 from mod_manager.dragdrop import TransferredPaths
 from mod_manager.mods import mod_image_path, mod_image_paths
 from mod_manager.ui.controllers.preview_controller import run_library_import_batch
 from mod_manager.ui.image_clipboard import read_clipboard_image
-from mod_manager.ui.image_io import read_preview_image
+from mod_manager.ui.image_io import image_reader, read_preview_image
+from tests.gif_fixture import GIF_BYTES
 from tests.window_fixture import WindowTestCase
 
 
@@ -186,6 +187,21 @@ class PreviewAssignmentTests(WindowTestCase):
     def assert_no_previews(self):
         self.assertFalse((self.source / "images").exists())
 
+    def test_pasted_animated_gif_is_stored_without_flattening(self):
+        source = self.root / "animated.gif"
+        source.write_bytes(GIF_BYTES)
+        self.select_mod_rows(0)
+        self.clipboard_paths = [source]
+
+        self.window._handle_paste()
+
+        stored = mod_image_path(self.window.cfg, "combat.pak")
+        self.assertEqual(read_artwork(stored), GIF_BYTES)
+        with image_reader(stored) as reader:
+            self.assertEqual(reader.imageCount(), 2)
+            self.assertEqual(reader.read().pixelColor(0, 0), QtGui.QColor("red"))
+            self.assertEqual(reader.read().pixelColor(0, 0), QtGui.QColor("blue"))
+
     def test_paste_image_file_with_single_selected_mod_targets_it_without_picker(self):
         original = self.image.read_bytes()
         for mode in ("list", "tiles"):
@@ -332,6 +348,24 @@ class PreviewAssignmentTests(WindowTestCase):
         self.clipboard_paths = [self.make_image("cover.png", "yellow")]
         self.window._set_mod_image()
         self.assert_gallery_colors("combat.pak", "yellow", "blue")
+
+    def test_set_preview_gif_replaces_cover_and_keeps_still_gallery_slide(self):
+        self.select_mod_rows(0)
+        still_cover = self.make_image("still-cover.png", "yellow")
+        still_slide = self.make_image("still-slide.png", "blue")
+        self.clipboard_paths = [still_cover, still_slide]
+        self.window._handle_paste()
+        animated = self.root / "animated.gif"
+        animated.write_bytes(GIF_BYTES)
+        self.clipboard_paths = []
+        self.chooser.return_value = str(animated)
+
+        self.window._set_mod_image()
+
+        gallery = mod_image_paths(self.window.cfg, "combat.pak")
+        self.assertEqual(len(gallery), 2)
+        self.assertEqual(read_artwork(gallery[0]), GIF_BYTES)
+        self.assertEqual(read_preview_image(gallery[1]).pixelColor(0, 0), QtGui.QColor("blue"))
 
     def test_invalid_image_preserves_existing_preview(self):
         self.select_mod_rows(0)

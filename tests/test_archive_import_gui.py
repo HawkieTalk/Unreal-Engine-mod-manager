@@ -8,10 +8,11 @@ from unittest.mock import Mock, patch
 from PySide6 import QtCore, QtGui
 
 from mod_manager import storage
-from mod_manager.artwork import ARTWORK_SUFFIX
+from mod_manager.artwork import ARTWORK_SUFFIX, read_artwork
 from mod_manager.dragdrop import TransferredPaths
 from mod_manager.mods import discover_mods, mod_image_path
-from mod_manager.ui.image_io import read_preview_image
+from mod_manager.ui.image_io import image_reader, read_preview_image
+from tests.gif_fixture import GIF_BYTES
 from tests.window_fixture import WindowTestCase
 
 
@@ -256,6 +257,27 @@ class ArchiveImportGuiTests(WindowTestCase):
         blue = read_preview_image(mod_image_path(self.window.cfg, "b.pak"))
         self.assertEqual(red.pixelColor(0, 0), QtGui.QColor("red"))
         self.assertEqual(blue.pixelColor(0, 0), QtGui.QColor("blue"))
+
+    def test_animated_gif_preview_keeps_original_payload_through_archive_staging(self):
+        self.window._import_paths([self.archive()])
+        controller = self.window.archive_import
+        browser = controller.dialog.browser
+        browser.together.setChecked(False)
+        source = self.root / "animated.gif"
+        source.write_bytes(GIF_BYTES)
+
+        controller.assign_image(source, 0)
+        staged = browser.archive.images[0]
+        self.assertEqual(read_artwork(staged), GIF_BYTES)
+
+        controller.dialog.actions.button("import").click()
+
+        stored = mod_image_path(self.window.cfg, "a.pak")
+        self.assertEqual(read_artwork(stored), GIF_BYTES)
+        with image_reader(stored) as reader:
+            self.assertEqual(reader.imageCount(), 2)
+            self.assertEqual(reader.read().pixelColor(0, 0), QtGui.QColor("red"))
+            self.assertEqual(reader.read().pixelColor(0, 0), QtGui.QColor("blue"))
 
     def test_qt_bitmap_paste_from_archive_field_assigns_preview_and_releases_temp(self):
         self.window._import_paths([self.archive()])

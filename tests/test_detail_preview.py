@@ -7,7 +7,9 @@ from pathlib import Path
 from unittest.mock import patch
 
 from PySide6 import QtCore, QtGui, QtTest, QtWidgets
+from shiboken6 import isValid
 
+from mod_manager.artwork import write_artwork
 from mod_manager.i18n import t
 from mod_manager.settings_schema import MOD_IMAGE_INTERVAL
 from mod_manager.ui.controllers.detail_carousel_controller import NANOSECONDS_PER_MILLISECOND
@@ -17,6 +19,7 @@ from mod_manager.ui.theme.stylesheet import build_stylesheet
 from mod_manager.ui.widgets.detail_thumbnail_gallery import DetailThumbnailButton
 from mod_manager.ui.widgets.detail_view import DetailImageLabel, DetailPanel
 from mod_manager.ui.widgets.image_navigation import arrow_rects
+from tests.gif_fixture import GIF_BYTES
 from tests.gui_background import DeferredRunner
 from tests.qt_support import dispose, qt_app
 from tests.window_fixture import WindowTestCase
@@ -251,6 +254,9 @@ class LibraryCarouselTests(WindowTestCase):
                 pixmap.fill(QtGui.QColor(color))
                 self.assertTrue(pixmap.save(str(path)))
             paths.append(path)
+        return self.show_gallery_paths(paths)
+
+    def show_gallery_paths(self, paths):
         self.window.library.snapshot = replace(
             self.window.library.snapshot, artwork={self.mods[0].name: tuple(paths)},
         )
@@ -264,6 +270,71 @@ class LibraryCarouselTests(WindowTestCase):
     def assert_frame(self, image, color: str) -> None:
         self.assertFalse(image.pixmap().isNull())
         self.assertEqual(image.pixmap().toImage().pixelColor(0, 0), QtGui.QColor(color))
+
+    def wait_for_frame(self, image, color: str) -> None:
+        deadline = QtCore.QDeadlineTimer(2000)
+        expected = QtGui.QColor(color)
+        while not deadline.hasExpired():
+            pixmap = image.pixmap()
+            if not pixmap.isNull() and pixmap.toImage().pixelColor(0, 0) == expected:
+                return
+            QtTest.QTest.qWait(10)
+        self.assert_frame(image, color)
+
+    def test_detail_animates_plain_and_wrapped_gif(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            raw = root / "preview.gif"
+            raw.write_bytes(GIF_BYTES)
+            wrapped = root / "preview.mmimg"
+            write_artwork(wrapped, GIF_BYTES)
+            for path in (raw, wrapped):
+                with self.subTest(path=path.name):
+                    image = self.show_gallery_paths((path,))
+                    self.wait_for_frame(image, "red")
+                    size = image.pixmap().size()
+                    self.wait_for_frame(image, "blue")
+                    self.assertEqual(image.pixmap().size(), size)
+                    self.wait_for_frame(image, "red")
+
+    def test_gif_pauses_when_hidden_and_is_released_on_navigation_and_close(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            animated = root / "animated.gif"
+            animated.write_bytes(GIF_BYTES)
+            unreadable = root / "unreadable.gif"
+            unreadable.write_bytes(b"GIF89a")
+            still = root / "still.png"
+            pixmap = QtGui.QPixmap(48, 24)
+            pixmap.fill(QtGui.QColor("green"))
+            self.assertTrue(pixmap.save(str(still)))
+            image = self.show_gallery_paths((animated, unreadable, still))
+            self.wait_for_frame(image, "blue")
+
+            movie = image.findChild(QtGui.QMovie)
+            self.assertIsNotNone(movie)
+            frames = QtTest.QSignalSpy(movie.frameChanged)
+            self.window.detail_scroll.hide()
+            QtTest.QTest.qWait(200)
+            self.assertEqual(frames.count(), 0)
+            self.assert_frame(image, "blue")
+            self.window.detail_scroll.show()
+            self.wait_for_frame(image, "red")
+            self.wait_for_frame(image, "blue")
+            self.assertIs(image.findChild(QtGui.QMovie), movie)
+
+            self.elapse(5000)
+            self.assert_frame(image, "green")
+            QtCore.QCoreApplication.sendPostedEvents(None, QtCore.QEvent.DeferredDelete)
+            self.assertFalse(isValid(movie))
+
+            image.imageRequested.emit(-1)
+            self.wait_for_frame(image, "blue")
+            movie = image.findChild(QtGui.QMovie)
+            self.assertIsNotNone(movie)
+            self.window.close()
+            QtCore.QCoreApplication.sendPostedEvents(None, QtCore.QEvent.DeferredDelete)
+            self.assertFalse(isValid(movie))
 
     def thumbnail_buttons(self) -> list[DetailThumbnailButton]:
         buttons = self.window.detail_frame.findChildren(DetailThumbnailButton)

@@ -203,6 +203,8 @@ Details shows up to two rows of thumbnails below the main preview. If fewer than
 Hover over an image in **Details** or on a Library tile to see the navigation arrows when the mod has several images. From the keyboard, focus the Details preview and press **Left** or **Right**, or focus a tile and press **Ctrl+Left** or **Ctrl+Right**.
 **Details** changes images every 5 seconds by default. In **Settings → Mods view**, set **Image rotation interval** to a whole number of seconds of at least 1, or enter whole minutes such as `2 min`. Use the arrows on Library tiles to browse manually.
 The archive manager accepts one preview per mod during import. Add more in the Library after importing.
+Animated GIFs play in the main **Details** preview using the GIF frame delays and loop count. The carousel still switches images at the configured interval. Library tiles, thumbnails, and image assignment dialogs show the first frame.
+New GIFs added from files in the Library or archive manager keep their frames in `.mmimg`. If an earlier import saved your GIF as a still image, add the original GIF again to restore animation.
 
 </details>
 

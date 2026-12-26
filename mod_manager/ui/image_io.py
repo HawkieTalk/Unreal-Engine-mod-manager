@@ -11,31 +11,56 @@ from ..artwork import read_artwork
 
 @contextmanager
 def image_reader(path: Path | str) -> Iterator[QtGui.QImageReader]:
-    buffer = None
+    device = None
     try:
         data = read_artwork(Path(path))
     except (OSError, ValueError):
         reader = QtGui.QImageReader()
     else:
         if data is None:
-            reader = QtGui.QImageReader(str(path))
+            device = QtCore.QFile(str(path))
+            device.open(QtCore.QIODevice.ReadOnly)
         else:
-            buffer = QtCore.QBuffer()
-            buffer.setData(data)
-            buffer.open(QtCore.QIODevice.ReadOnly)
-            reader = QtGui.QImageReader(buffer)
+            device = QtCore.QBuffer()
+            device.setData(data)
+            device.open(QtCore.QIODevice.ReadOnly)
+        reader = QtGui.QImageReader(device) if device is not None else QtGui.QImageReader()
     reader.setAutoTransform(True)
     try:
         yield reader
     finally:
-        if buffer is not None:
+        if device is not None:
             reader.setDevice(None)
-            buffer.close()
+            device.close()
 
 
 def read_preview_image(path: Path | str) -> QtGui.QImage:
     with image_reader(path) as reader:
         return reader.read()
+
+
+def gif_payload(reader: QtGui.QImageReader) -> bytes | None:
+    if reader.format() != b"gif":
+        return None
+    device = reader.device()
+    if device is None or not device.isOpen() or device.isSequential():
+        return None
+    position = device.pos()
+    if not device.seek(0):
+        return None
+    try:
+        payload = bytes(device.readAll())
+    finally:
+        device.seek(position)
+    return payload or None
+
+
+def read_image_payload(reader: QtGui.QImageReader, error: str) -> tuple[QtGui.QImage, bytes]:
+    payload = gif_payload(reader)
+    image = reader.read()
+    if image.isNull():
+        return image, b""
+    return image, payload if payload is not None else encode_png(image, error)
 
 
 def encode_png(image: QtGui.QImage, error: str) -> bytes:

@@ -40,7 +40,7 @@ class DetailCarouselController(QtCore.QObject):
         self.panel = panel
         self.window.installEventFilter(self)
         panel.installEventFilter(self)
-        panel.verticalScrollBar().valueChanged.connect(self._sync_timer)
+        panel.verticalScrollBar().valueChanged.connect(self._sync_playback)
 
     def open(self, name: str, paths) -> None:
         if self.mod_name != name or self.cursor is None or self.cursor.paths != paths:
@@ -70,7 +70,9 @@ class DetailCarouselController(QtCore.QObject):
         image, self.image = self.image, None
         thumbnails, self.thumbnails = self.thumbnails, None
         self._displayed_path = None
+        self.window.images.clear_detail()
         if image is not None:
+            image.stop_animation()
             image.removeEventFilter(self)
             image.imageRequested.disconnect(self.advance)
         if thumbnails is not None:
@@ -84,26 +86,37 @@ class DetailCarouselController(QtCore.QObject):
 
     def reset_cursor(self) -> None:
         self._stop_timer()
+        if self.image is not None:
+            self.image.stop_animation()
+        self.window.images.clear_detail()
         self.mod_name = None
         self.cursor = None
+        self._loaded = False
 
     def eventFilter(self, obj, event) -> bool:
         kind = event.type()
         if kind == QtCore.QEvent.Hide:
             self._stop_timer()
+            if self.image is not None:
+                self.image.set_animation_visible(False)
         elif kind == QtCore.QEvent.Show and obj is self.panel:
             self.refresh()
         elif kind in (QtCore.QEvent.Show, QtCore.QEvent.Resize, QtCore.QEvent.WindowStateChange):
-            self._sync_timer()
+            self._sync_playback()
         return False
 
-    def _can_play(self) -> bool:
-        return (self.image is not None and self._loaded and self.cursor is not None
-                and self.cursor.can_navigate and self.image.isVisible()
+    def _preview_visible(self) -> bool:
+        return (self.image is not None and self._loaded and self.image.isVisible()
                 and not self.window.isMinimized() and not self.image.visibleRegion().isEmpty())
 
-    def _sync_timer(self, *_args) -> None:
-        if self._can_play():
+    def _can_rotate(self) -> bool:
+        return self.cursor is not None and self.cursor.can_navigate
+
+    def _sync_playback(self, *_args) -> None:
+        visible = self._preview_visible()
+        if self.image is not None:
+            self.image.set_animation_visible(visible)
+        if visible and self._can_rotate():
             if not self.timer.isActive():
                 now = monotonic_ns()
                 seconds = mod_image_interval_seconds(self.window.cfg)
@@ -122,10 +135,10 @@ class DetailCarouselController(QtCore.QObject):
 
     def interval_changed(self) -> None:
         self._stop_timer()
-        self._sync_timer()
+        self._sync_playback()
 
     def _play(self) -> None:
-        if self._deadline_ns is None or not self._can_play():
+        if self._deadline_ns is None or not self._preview_visible() or not self._can_rotate():
             self._stop_timer()
             return
         remaining_ns = self._deadline_ns - monotonic_ns()
@@ -154,14 +167,14 @@ class DetailCarouselController(QtCore.QObject):
         self._refreshing = True
         try:
             pixmap = self.cursor.pixmap(lambda path: self.window.images.request(
-                self.window.cfg, self.mod_name, self._size, priority=True, path=path,
+                self.window.cfg, self.mod_name, self._size, priority=True, path=path, animate=True,
             ))
             self._loaded = pixmap is not None and not pixmap.isNull()
             self.image.set_navigation_available(self.cursor.can_navigate)
             if self._loaded:
                 self._displayed_path = self.cursor.path
                 self.image.show()
-                if self.image.show_frame(pixmap):
+                if self.image.show_frame(pixmap, self.window.images.detail_gif()):
                     self.panel.rescale_images()
                     activity = getattr(self.window, "activity", None)
                     if activity is not None and activity.detail_cover.frame is not None:
@@ -171,7 +184,7 @@ class DetailCarouselController(QtCore.QObject):
             elif pixmap is not None:
                 self._remove_image()
             self._refresh_thumbnails()
-            self._sync_timer()
+            self._sync_playback()
         finally:
             self._refreshing = False
 
@@ -206,4 +219,4 @@ class DetailCarouselController(QtCore.QObject):
         self.reset_cursor()
         self.window.removeEventFilter(self)
         self.panel.removeEventFilter(self)
-        self.panel.verticalScrollBar().valueChanged.disconnect(self._sync_timer)
+        self.panel.verticalScrollBar().valueChanged.disconnect(self._sync_playback)
