@@ -108,6 +108,11 @@ def _order(value: str) -> str:
 
 OVERWRITE_HELP = "Replace files that already exist in the game mods folder when the profile installs by copy."
 
+
+def _schema_cli_help(text: str) -> str:
+    return text.replace("%", "%%")
+
+
 def _add_overwrite_arg(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--overwrite", action="store_true", help=OVERWRITE_HELP)
 
@@ -115,18 +120,19 @@ def _add_profile_args(parser: argparse.ArgumentParser, use_defaults: bool) -> No
     """Build the per game profile flags from the shared schema so the lists cannot drift."""
     for spec in settings_schema.MODS_FIELDS:
         flag = "--" + spec.key.replace("_", "-")
+        help_text = _schema_cli_help(spec.tooltip)
         if spec.kind == settings_schema.FLAG:
             default = False if use_defaults else None
-            parser.add_argument(flag, action=argparse.BooleanOptionalAction, default=default, help=spec.tooltip)
+            parser.add_argument(flag, action=argparse.BooleanOptionalAction, default=default, help=help_text)
         elif spec.kind == settings_schema.CHOICE:
             default = spec.choices[0] if use_defaults else None
-            parser.add_argument(flag, choices=list(spec.choices), default=default, help=spec.tooltip)
+            parser.add_argument(flag, choices=list(spec.choices), default=default, help=help_text)
         else:
-            parser.add_argument(flag, default="" if use_defaults else None, help=spec.tooltip)
+            parser.add_argument(flag, default="" if use_defaults else None, help=help_text)
 
     tools = parser.add_mutually_exclusive_group()
     tools.add_argument("--tool", dest=settings_schema.QUICK_TOOLS, action="append", nargs=2,
-                       metavar=("LABEL", "PATH"), help=settings_schema.QUICK_TOOLS_FIELD.tooltip)
+                       metavar=("LABEL", "PATH"), help=_schema_cli_help(settings_schema.QUICK_TOOLS_FIELD.tooltip))
     if not use_defaults:
         tools.add_argument("--clear-tools", dest=settings_schema.QUICK_TOOLS, action="store_const", const=[],
                            help=t("quick_tools_clear_help"))
@@ -219,14 +225,15 @@ def build_parser() -> argparse.ArgumentParser:
     settings_set = settings_sub.add_parser("set")
     for spec in settings_schema.all_specs():
         flag = "--" + spec.key.replace("_", "-")
+        help_text = _schema_cli_help(spec.tooltip)
         if spec.kind == settings_schema.FLAG:
-            settings_set.add_argument(flag, action=argparse.BooleanOptionalAction, default=None, help=spec.tooltip)
+            settings_set.add_argument(flag, action=argparse.BooleanOptionalAction, default=None, help=help_text)
         elif spec.kind == settings_schema.CHOICE:
-            settings_set.add_argument(flag, choices=list(spec.choices), help=spec.tooltip)
+            settings_set.add_argument(flag, choices=list(spec.choices), help=help_text)
         elif spec.kind == settings_schema.INT and spec.minimum is not None and spec.minimum > 0:
-            settings_set.add_argument(flag, type=positive_number, help=spec.tooltip)
+            settings_set.add_argument(flag, type=positive_number, help=help_text)
         else:
-            settings_set.add_argument(flag, help=spec.tooltip)
+            settings_set.add_argument(flag, help=help_text)
 
     games = sub.add_parser("games")
     games_sub = games.add_subparsers(dest="games_cmd", required=False)

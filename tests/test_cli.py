@@ -60,6 +60,11 @@ class CliRequestTests(CliEnvironment, unittest.TestCase):
             self.assertIn(text, output)
         self.assertIn("respecting filters", self.request(["help", "mods", "install"])[1])
 
+    def test_settings_help_renders_literal_percentages(self):
+        code, output, errors = self.request(["settings", "set", "--help"])
+        self.assertEqual(code, 0, errors)
+        self.assertIn("0% is opaque and 100% is transparent", " ".join(output.split()))
+
     def test_listing_search_label_page_and_order_share_filters(self):
         self.add_mods("a.pak", "b.pak", "c.pak")
         self.assertIn("a.pak", self.request(["mods", "list"])[1])
