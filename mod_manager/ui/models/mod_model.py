@@ -100,8 +100,8 @@ class ModTableModel(QtCore.QAbstractTableModel):
         if role == TOOLTIP_ROLE and column in (1, 2):
             if mod.name in self.active_mods:
                 state = self.operation_states.get(mod.name, "queue_waiting")
-                return mod.name + " — " + t(state)
-            return mod.name if column == 1 else self.labels.get(mod.name, "-")
+                return mod.display_name + " — " + t(state)
+            return mod.display_name if column == 1 else self.labels.get(mod.name, "-")
         if role == ITEM_ROLE:
             return mod
         if role == BUSY_ROLE:
@@ -118,5 +118,5 @@ class ModTableModel(QtCore.QAbstractTableModel):
             return None
         record = self.records.get(mod.name, {})
         status = t(self.operation_states[mod.name]) if mod.name in self.operation_states else ""
-        values = (status, mod.name, self.labels.get(mod.name, "-"), record.get("last_managed") or "-")
+        values = (status, mod.display_name, self.labels.get(mod.name, "-"), record.get("last_managed") or "-")
         return values[column]

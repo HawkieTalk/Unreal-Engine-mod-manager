@@ -5,16 +5,24 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
+from mod_manager.artwork import ARTWORK_SUFFIX, read_artwork
+from mod_manager.mod_artwork import mod_image_identity, remove_mod_image
+from mod_manager.install_conflicts import plan_install_conflicts
 from mod_manager.models import ModItem
 from mod_manager.mods import (
+    append_mod_image,
+    apply_mods_batch_result,
     discover_mods,
     import_mod_image,
     is_mod_file,
     mod_image_path,
+    mod_image_paths,
     mods_view,
     parse_extensions,
     parse_group_extensions,
+    replace_mod_cover,
 )
+from tests.cli_support import CliEnvironment
 
 
 class ParseExtensionsTests(unittest.TestCase):
@@ -145,7 +153,156 @@ class DiscoverModsTests(unittest.TestCase):
         self.assertIsNotNone(first_path)
         self.assertIsNotNone(second_path)
         self.assertNotEqual(first_path, second_path)
+        self.assertEqual(first_path.suffix, ARTWORK_SUFFIX)
+        self.assertEqual(read_artwork(first_path), image.read_bytes())
+        self.assertEqual(read_artwork(second_path), image.read_bytes())
         self.assertNotIn("preview", {p.name for p in (self.src / "images").iterdir()})
+
+    def test_private_preview_replaces_display_of_legacy_copy_and_survives_a_failed_write(self):
+        cfg = self._cfg()
+        name = "weapon.pak"
+        legacy = self.src / "images" / f"{name}.png"
+        legacy.parent.mkdir()
+        legacy.write_bytes(b"legacy preview")
+        self.assertEqual(mod_image_path(cfg, name), legacy)
+        ok, message = import_mod_image(cfg, name, b"new preview")
+        self.assertTrue(ok, message)
+        private = mod_image_path(cfg, name)
+        self.assertEqual(private, legacy.with_suffix(ARTWORK_SUFFIX))
+        with patch("mod_manager.artwork.os.replace", side_effect=PermissionError("locked")):
+            ok, message = import_mod_image(cfg, name, b"replacement preview")
+        self.assertFalse(ok)
+        self.assertIn("locked", message)
+        self.assertEqual(read_artwork(private), b"new preview")
+        self.assertEqual(legacy.read_bytes(), b"legacy preview")
+        self.assertEqual(set(legacy.parent.iterdir()), {legacy, private})
+
+    def test_gallery_appends_after_legacy_cover_and_replaces_only_the_cover(self):
+        cfg = self._cfg()
+        name = "weapon.pak"
+        legacy = self.src / "images" / f"{name}.png"
+        legacy.parent.mkdir()
+        legacy.write_bytes(b"legacy artwork")
+        for data in (b"second image", b"third image"):
+            ok, message = append_mod_image(cfg, name, data)
+            self.assertTrue(ok, message)
+
+        cover, *gallery = mod_image_paths(cfg, name)
+        self.assertEqual(cover, legacy)
+        self.assertEqual([read_artwork(path) for path in gallery], [b"second image", b"third image"])
+        self.assertEqual(mod_image_paths(cfg, f"{name}.preview"), ())
+
+        ok, message = replace_mod_cover(cfg, name, b"new cover")
+        self.assertTrue(ok, message)
+        cover, *unchanged_gallery = mod_image_paths(cfg, name)
+        self.assertEqual(read_artwork(cover), b"new cover")
+        self.assertEqual(legacy.read_bytes(), b"legacy artwork")
+        self.assertEqual(unchanged_gallery, gallery)
+
+    def test_gallery_cover_replacement_keeps_order_and_append_failure_keeps_contents(self):
+        cfg = self._cfg()
+        name = "FolderMod"
+        folder = self.src / name
+        folder.mkdir()
+        internal = folder / "icon.png"
+        internal.write_bytes(b"internal icon")
+        cfg["mod_icon_path"] = internal.name
+        self.assertEqual(mod_image_paths(cfg, name), (internal,))
+        for data in (b"first image", b"second image"):
+            ok, message = append_mod_image(cfg, name, data)
+            self.assertTrue(ok, message)
+        original = mod_image_paths(cfg, name)
+        self.assertEqual(len(original), 2)
+        self.assertEqual(mod_image_path(cfg, name), original[0])
+
+        ok, message = replace_mod_cover(cfg, name, b"new first image")
+        self.assertTrue(ok, message)
+        with patch("mod_manager.mod_artwork.write_temporary_artwork", side_effect=PermissionError("locked")):
+            ok, message = append_mod_image(cfg, name, b"failed image")
+        self.assertFalse(ok)
+        self.assertIn("locked", message)
+        self.assertEqual(mod_image_paths(cfg, name), original)
+        self.assertEqual([read_artwork(path) for path in original], [b"new first image", b"second image"])
+        self.assertEqual(internal.read_bytes(), b"internal icon")
+
+    def test_removing_external_artwork_reveals_the_next_gallery_image(self):
+        cfg = self._cfg()
+        name = "weapon.pak"
+        first = self.src / "images" / f"{name}{ARTWORK_SUFFIX}"
+        first.parent.mkdir()
+        second = first.parent / ".gallery" / name / f"1{ARTWORK_SUFFIX}"
+        second.parent.mkdir(parents=True)
+        first.write_bytes(b"cover")
+        second.write_bytes(b"slide")
+        identity = mod_image_identity(cfg, name, first)
+
+        self.assertIsNotNone(identity)
+        self.assertEqual(remove_mod_image(cfg, name, first, identity), (True, first.name))
+        self.assertEqual(mod_image_paths(cfg, name), (second,))
+
+    def test_removing_internal_icon_or_replaced_artwork_is_rejected(self):
+        cfg = self._cfg(mod_icon_path="icon.png")
+        name = "FolderMod"
+        folder = self.src / name
+        folder.mkdir()
+        icon = folder / "icon.png"
+        icon.write_bytes(b"internal icon")
+        identity = mod_image_identity(cfg, name, icon)
+        self.assertIsNone(identity)
+        removed, _message = remove_mod_image(cfg, name, icon, identity)
+        self.assertFalse(removed)
+        self.assertEqual(icon.read_bytes(), b"internal icon")
+
+        cover = self.src / "images" / f"{name}{ARTWORK_SUFFIX}"
+        cover.parent.mkdir()
+        cover.write_bytes(b"old")
+        captured = mod_image_identity(cfg, name, cover)
+        self.assertIsNotNone(captured)
+        cover.write_bytes(b"replacement")
+
+        removed, message = remove_mod_image(cfg, name, cover, captured)
+
+        self.assertFalse(removed)
+        self.assertTrue(cover.exists())
+        self.assertEqual(cover.read_bytes(), b"replacement")
+
+    def test_artwork_remove_failure_preserves_the_file(self):
+        cfg = self._cfg()
+        cover = self.src / "images" / "weapon.pak.mmimg"
+        cover.parent.mkdir()
+        cover.write_bytes(b"preview")
+        identity = mod_image_identity(cfg, "weapon.pak", cover)
+
+        with patch("mod_manager.mod_artwork.Path.unlink", side_effect=PermissionError("locked")):
+            removed, message = remove_mod_image(cfg, "weapon.pak", cover, identity)
+
+        self.assertFalse(removed)
+        self.assertIn("locked", message)
+        self.assertEqual(cover.read_bytes(), b"preview")
+
+    def test_artwork_remove_rejects_a_linked_images_root(self):
+        cfg = self._cfg()
+        cover = self.src / "images" / "weapon.pak.mmimg"
+        cover.parent.mkdir()
+        cover.write_bytes(b"preview")
+
+        with patch("mod_manager.mod_artwork.is_junction", return_value=True):
+            identity = mod_image_identity(cfg, "weapon.pak", cover)
+            removed, _message = remove_mod_image(cfg, "weapon.pak", cover, identity)
+
+        self.assertIsNone(identity)
+        self.assertFalse(removed)
+        self.assertEqual(cover.read_bytes(), b"preview")
+
+    def test_gallery_rejects_a_name_outside_the_mod_source(self):
+        cfg = self._cfg()
+        ok, _message = append_mod_image(cfg, "../another-mod", b"preview")
+        self.assertFalse(ok)
+        self.assertFalse((self.src / "images").exists())
+
+    def test_gallery_rejects_writes_without_a_configured_mod_source(self):
+        ok, _message = append_mod_image({}, "weapon.pak", b"preview")
+        self.assertFalse(ok)
 
     def test_is_mod_file_respects_folder_inclusion(self):
         folder = self.src / "FolderMod"
@@ -161,18 +318,13 @@ class DiscoverModsTests(unittest.TestCase):
         self.assertTrue(is_mod_file(folder, cfg_with_folders))
 
 
-class GroupedModTests(unittest.TestCase):
+class GroupedModTests(CliEnvironment, unittest.TestCase):
     GROUP = ".pak,.utoc,.ucas"
 
     def setUp(self) -> None:
-        self.tmp = tempfile.TemporaryDirectory()
-        self.src = Path(self.tmp.name) / "source"
-        self.dst = Path(self.tmp.name) / "game"
-        self.src.mkdir()
-        self.dst.mkdir()
-
-    def tearDown(self) -> None:
-        self.tmp.cleanup()
+        super().setUp()
+        self.src = self.source
+        self.dst = self.game
 
     def _cfg(self, **overrides) -> dict:
         cfg = {
@@ -211,15 +363,21 @@ class GroupedModTests(unittest.TestCase):
         self.assertEqual([item.name for item in items], ["Weapon.ucas"])
         self.assertEqual(items[0].src, self.src / "Weapon.ucas")
 
-    def test_a_group_counts_as_installed_only_when_every_member_is_present(self):
+    def test_a_group_counts_as_installed_only_when_every_member_is_owned(self):
         self._touch_group(self.src, "Weapon")
-        (self.dst / "Weapon.pak").touch()
-        (self.dst / "Weapon.utoc").touch()
+        self._touch_group(self.dst, "Weapon")
+        cfg = self._cfg(install_mode="copy")
+        (mod,) = discover_mods(cfg)
+        self.assertFalse(mod.has_installation)
+        conflicts = plan_install_conflicts([mod])
+        self.assertEqual(len(conflicts), 3)
 
-        self.assertFalse(discover_mods(self._cfg())[0].installed)
+        result = apply_mods_batch_result([mod], decisions={conflict: "replace" for conflict in conflicts})
+        self.assertTrue(result.items[0].success)
+        self.assertTrue(discover_mods(cfg)[0].installed)
 
-        (self.dst / "Weapon.ucas").touch()
-        self.assertTrue(discover_mods(self._cfg())[0].installed)
+        (self.dst / "Weapon.ucas").unlink()
+        self.assertTrue(discover_mods(cfg)[0].partially_installed)
 
     def test_files_outside_the_grouped_list_stay_separate_mods(self):
         self._touch_group(self.src, "Weapon")

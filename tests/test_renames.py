@@ -7,15 +7,42 @@ from unittest.mock import patch
 from uuid import uuid4
 
 from mod_manager import storage
+from mod_manager.custom_mod_settings import ModInstallSettings, save_mod_settings
 from mod_manager.import_registry import directory_mods, register_directory_mod
+from mod_manager.install_manifest import path_token, receipt_binding
 from mod_manager.labels import LabelDefinition, LabelState
 from mod_manager.mods import change_mods, discover_mods
 from mod_manager.renames import _prepare, _write_journal, recover_renames, rename_mod
 from mod_manager.storage_policy import storage_policy
+from mod_manager.trash import trash_mod
 from tests.cli_support import CliEnvironment
 
 
 class RenameTests(CliEnvironment, unittest.TestCase):
+    def test_contents_installation_survives_rename_and_trash_preserves_shared_tree(self):
+        folder = self.source / "Original"
+        (folder / "Data").mkdir(parents=True)
+        (folder / "Data" / "owned.bin").write_bytes(b"mod")
+        shared = self.game / "Data"
+        shared.mkdir()
+        (shared / "external.bin").write_bytes(b"external")
+        with storage_policy(config=self.cfg):
+            mod, = discover_mods(self.cfg)
+            save_mod_settings(self.cfg, mod, ModInstallSettings("custom", str(self.game), "link", layout="contents"))
+            mod, = discover_mods(self.cfg)
+            self.assertEqual(change_mods([mod], "install").errors, 0)
+            deployed, = discover_mods(self.cfg)
+            self.assertTrue(deployed.installed, deployed.deployment_receipt)
+            rename_mod(self.cfg, deployed, "Renamed")
+            updated, = discover_mods(self.cfg)
+            self.assertTrue((shared / "owned.bin").samefile(self.source / "Renamed" / "Data" / "owned.bin"))
+            self.assertTrue(updated.installed, (receipt_binding(updated), updated.deployment_receipt,
+                                               path_token(shared / "owned.bin")))
+            trash_mod(self.cfg, updated)
+        self.assertFalse((shared / "owned.bin").exists())
+        self.assertEqual((shared / "external.bin").read_bytes(), b"external")
+        self.assertFalse((self.source / "Renamed").exists())
+
 
     def test_native_file_links_and_directory_junctions_keep_new_targets(self):
         storage.update_game_profile(self.cfg, "test-game", {"install_mode": "link"})

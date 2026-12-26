@@ -8,9 +8,11 @@ from unittest.mock import patch
 from PySide6 import QtCore, QtGui, QtTest, QtWidgets
 
 from mod_manager import storage
+from mod_manager.artwork import ARTWORK_SUFFIX
 from mod_manager.i18n import t
 from mod_manager.labels import AUTOMATIC, LabelDefinition, LabelState, ResolvedLabels
 from mod_manager.ui.dialogs.label_choice import LabelChoiceDialog
+from mod_manager.ui.image_io import read_preview_image
 from mod_manager.ui.label_artwork import import_label_icon, label_icon
 from mod_manager.ui.theme import tokens
 from mod_manager.ui.widgets.label_chips import chip_content, layout_chips
@@ -23,7 +25,7 @@ class LabelArtworkGuiTests(unittest.TestCase):
     def setUpClass(cls):
         cls.app = qt_app()
 
-    def test_any_image_dimensions_import_as_portable_png_and_center_without_cropping(self):
+    def test_any_image_dimensions_import_as_portable_artwork_and_center_without_cropping(self):
         with tempfile.TemporaryDirectory() as directory, patch.object(storage, "PROFILE_DATA_DIR", Path(directory) / "profiles"):
             for width, height in ((1, 1), (3200, 64), (64, 3200), (37, 83)):
                 with self.subTest(size=(width, height)):
@@ -92,7 +94,10 @@ class LabelArtworkGuiTests(unittest.TestCase):
             image.fill(QtCore.Qt.red)
             self.assertTrue(image.save(str(path)))
             reference = import_label_icon(str(path))
-            stored = QtGui.QImage(str(icon_path(reference)))
+            stored_path = icon_path(reference)
+            self.assertEqual(stored_path.suffix, ARTWORK_SUFFIX)
+            self.assertTrue(QtGui.QImage(str(stored_path)).isNull())
+            stored = read_preview_image(stored_path)
             self.assertEqual(stored, image)
             rendered = label_icon(LabelDefinition(icon=reference)).pixmap(40, 40).toImage()
             self.assertEqual(rendered.pixelColor(0, 0).alpha(), 0)

@@ -42,11 +42,11 @@ def build_stylesheet(palette: Palette) -> str:
         QPushButton[variant="link"] {{ background: transparent; border-color: transparent; text-align: left; padding-left: 0; }}
         QPushButton[variant="link"]:hover {{ background: {palette.button_hover}; }}
         QPushButton[variant="link"]:focus {{ border-color: {palette.accent}; }}
-        QLineEdit, QPlainTextEdit, QTextEdit, QSpinBox {{
+        QLineEdit, QPlainTextEdit, QTextEdit, QAbstractSpinBox {{
             background: {palette.field}; color: {palette.field_fg}; border: {tokens.BORDER_WIDTH}px solid {palette.field_border};
             border-radius: {tokens.RADIUS_SM}px; padding: {field_v}px {field_h}px;
         }}
-        QLineEdit:focus, QPlainTextEdit:focus, QTextEdit:focus, QSpinBox:focus {{ border-color: {palette.accent}; }}
+        QLineEdit:focus, QPlainTextEdit:focus, QTextEdit:focus, QAbstractSpinBox:focus {{ border-color: {palette.accent}; }}
         QFrame[variant="shortcutField"] {{ background: {palette.field}; border: {tokens.BORDER_WIDTH}px solid {palette.field_border}; border-radius: {tokens.RADIUS_SM}px; }}
         QFrame[variant="shortcutField"] QLineEdit {{ background: transparent; border: none; }}
         QComboBox {{
@@ -91,6 +91,7 @@ def build_stylesheet(palette: Palette) -> str:
         QScrollBar::add-page, QScrollBar::sub-page {{ background: transparent; }}
         QStatusBar {{ background: {palette.bg}; color: {palette.muted}; border-top: {tokens.BORDER_WIDTH}px solid {palette.border}; }}
         QStatusBar::item {{ border: none; }}
+        QWidget[windowBackground="true"] {{ background: transparent; }}
         QToolTip {{ background: {palette.tooltip_bg}; color: {palette.tooltip_fg}; border: {tokens.BORDER_WIDTH}px solid {palette.border}; padding: {tokens.SPACE_SM}px; }}
         QMenu, QMenuBar {{ background: {palette.menu}; color: {palette.field_fg}; }}
         QMenu {{ border: {tokens.BORDER_WIDTH}px solid {palette.menu_border}; padding: {tokens.SPACE_SM}px; }}

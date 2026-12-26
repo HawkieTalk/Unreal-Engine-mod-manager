@@ -6,7 +6,31 @@ import tempfile
 from uuid import UUID
 
 from . import storage
+from .custom_mod_settings import CUSTOM_INSTALL_KEY, load_install_records, record_settings
 from .i18n import t
+
+
+def _custom_rename_folders(cfg: dict, root: Path) -> set[Path]:
+    folders = set()
+    for profile in cfg.get("game_profiles", []):
+        source = profile.get("mods_source_dir")
+        if not source or Path(source).expanduser().resolve() != root:
+            continue
+        pinned = dict(cfg)
+        storage.set_active_game_profile(pinned, profile["id"])
+        for record in load_install_records(pinned).values():
+            entries = record.get(CUSTOM_INSTALL_KEY)
+            if not isinstance(entries, dict):
+                continue
+            for entry in entries.values():
+                if not isinstance(entry, dict):
+                    continue
+                settings = record_settings(entry)
+                folder = Path(settings.folder)
+                if settings.mode == "custom" and folder.is_absolute() and folder.resolve() == folder:
+                    if not folder.is_relative_to(root) and not root.is_relative_to(folder):
+                        folders.add(folder)
+    return folders
 
 
 def restore_metadata(snapshots):
@@ -42,6 +66,7 @@ def validate_journal(cfg, journal, data):
     root = Path(data["root"]).resolve()
     if root not in roots or data.get("state") not in ("preparing", "committed"):
         raise ValueError(t("rename_invalid"))
+    games.update(_custom_rename_folders(cfg, root))
     for index, value in enumerate(data["sources"]):
         old, new, stage = (Path(value[key]) for key in ("old", "new", "stage"))
         if (not old.is_absolute() or not old.parent.resolve().is_relative_to(root) or new.parent != old.parent
@@ -49,7 +74,9 @@ def validate_journal(cfg, journal, data):
             raise ValueError(t("rename_invalid"))
     for index, value in enumerate(data["destinations"]):
         old, new, backup = (Path(value[key]) for key in ("old", "new", "backup"))
-        if (old.parent.resolve() not in games or new.parent != old.parent
+        parent = old.parent.resolve()
+        if (not old.is_absolute() or not any(parent.is_relative_to(game) for game in games)
+                or new.parent != old.parent
                 or backup != old.with_name(f".mod-rename-{identifier}-backup-{index}")
                 or not Path(value["source"]).parent.resolve().is_relative_to(root)):
             raise ValueError(t("rename_invalid"))

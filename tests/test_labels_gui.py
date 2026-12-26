@@ -10,6 +10,7 @@ from tests.qt_support import qt_available
 from tests.window_fixture import WindowTestCase, mod_item
 from mod_manager.labels import AUTOMATIC, MANUAL, LabelDefinition, LabelState, ResolvedLabels
 from mod_manager.collection_utils import filter_items_by_query
+from mod_manager.ui.image_io import read_preview_image
 
 if qt_available():
     from PySide6 import QtCore, QtGui, QtTest, QtWidgets
@@ -135,7 +136,7 @@ class LabelsGuiTests(WindowTestCase):
             self.controller.save_timer.timeout.emit()
             reference = self.persisted.definitions["Combat"].icon
             self.assertTrue(reference)
-            self.assertEqual(QtGui.QImage(str(icon_path(reference))), image)
+            self.assertEqual(read_preview_image(icon_path(reference)), image)
             self.open_label("Looks")
             self.open_label("Combat")
             self.assertEqual(self.controller.state.definitions["Combat"].icon, reference)
@@ -157,7 +158,7 @@ class LabelsGuiTests(WindowTestCase):
             choose.assert_not_called()
             self.assertEqual(path.read_bytes(), original)
             reference = self.controller.state.definitions["Combat"].icon
-            self.assertEqual(QtGui.QImage(str(icon_path(reference))), image)
+            self.assertEqual(read_preview_image(icon_path(reference)), image)
 
     def test_invalid_and_multiple_pasted_images_preserve_prior_icon_and_release_sources(self):
         from mod_manager import storage

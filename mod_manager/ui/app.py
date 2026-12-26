@@ -2,7 +2,6 @@ from __future__ import annotations
 
 from datetime import datetime
 from copy import deepcopy
-from dataclasses import replace
 from pathlib import Path
 from typing import Callable, List
 
@@ -13,8 +12,10 @@ from app_paths import APP_NAME, APP_VERSION
 from ..folder_actions import ensure_paths, select_in_explorer
 from ..dragdrop import clipboard_has_files, read_clipboard_paths
 from ..imports import ignored_file, regular_import_tasks
+from ..install_conflicts import InstallConflict, plan_install_conflicts
 from ..models import ModItem, OperationResult
 from ..renames import pending_renames, recover_renames
+from .controllers.mod_settings_controller import ModSettingsController
 from .controllers.rename_controller import RenameController
 from ..mod_modes import directory_mode
 from ..i18n import t
@@ -32,7 +33,6 @@ from ..mods import (
     change_mods,
     change_mods_page,
     deactivate_mod_result,
-    existing_targets,
     is_copy_install,
     is_image_file,
     is_mod_file,
@@ -41,7 +41,6 @@ from ..mods import (
     mod_image_path,
     mods_by_indexes,
     mods_records,
-    overwrite_message,
     mods_view,
     remove_label_from_mods,
     remove_favorites_from_mods,
@@ -51,7 +50,7 @@ from ..presets import (
     preset_mods_to_install,
     presets_records,
     presets_view,
-    save_preset_from_installed,
+    save_preset,
     toggle_presets_result,
 )
 from ..storage import (
@@ -61,12 +60,13 @@ from ..storage import (
     normalize_game_profiles,
     save_config,
 )
-from ..settings_schema import QUICK_TOOLS
+from ..settings_schema import ARCHIVE_CUSTOM_MOD_MODE_FIELD, QUICK_TOOLS, background_transparency
 from . import icons
 from .image_clipboard import clipboard_has_image, read_clipboard_image
 from .pages.library import build_mods, build_mods_toolbar, build_mods_actions
 from .pages.collections import build_presets, build_broken
 from .widgets.workspace import Workspace, WorkspacePage, PROFILE_PAGES
+from .widgets.window_background import WindowBackground
 from .context import AppContext
 from .controllers import ACTIONS, SELECTION, WidgetRegistry
 from .controllers.settings_controller import SAVED_MESSAGE as SETTINGS_SAVED
@@ -74,7 +74,8 @@ from .controllers.games_controller import GamesController
 from .controllers.labels_controller import LabelsController
 from .controllers.settings_controller import SettingsController
 from .controllers.archive_import_controller import ArchiveImportController
-from .controllers.preview_controller import PreviewController
+from .controllers.preview_controller import PreviewController, run_library_import_batch as _run_import_batch
+from .controllers.detail_carousel_controller import DetailCarouselController
 from .controllers.trash_controller import TrashController
 from .controllers.error_history_controller import ErrorHistoryController
 from .dialogs import prompts
@@ -85,7 +86,7 @@ from .theme import colors, tokens
 from .task_runner import TaskRunner
 from .motion import MotionController
 from .controllers.interaction_controller import InteractionController
-from .image_cache import ImageCache
+from .image_cache import ImageCache, ImageKey
 from .controllers.library_controller import LibraryController
 from .controllers.image_prefetch_controller import ImagePrefetchController
 from .widgets.completer import replace_filter_options
@@ -116,10 +117,7 @@ from .view_modes import (
     order_mode,
     sort_key_for_column,
 )
-from ..workers import _run_import_batch
 
-OVERWRITE_TITLE = t('overwrite_files')
-OVERWRITE_QUESTION = t('message_replace_them')
 
 
 class _Var:
@@ -145,6 +143,8 @@ class ModManagerGui(QtWidgets.QMainWindow):
         super().__init__()
         self.setWindowTitle(f"{APP_NAME} v{APP_VERSION}")
         self.cfg = normalize_game_profiles(load_config())
+        self._pending_config_values: dict[str, tuple[object, object]] = {}
+        self._window_background = WindowBackground(self)
         self._applying_theme = False
         self.runner = TaskRunner(self)
         self._closing_after_queue = False
@@ -154,15 +154,16 @@ class ModManagerGui(QtWidgets.QMainWindow):
         self.archive_import = ArchiveImportController(self)
         self.previews = PreviewController(self)
         self.renames = RenameController(self)
+        self.mod_settings = ModSettingsController(self)
         self._init_theme()
         self.context = AppContext(self.cfg, self.theme, self.runner)
         self.motion = MotionController(self)
         self.interaction = InteractionController(self)
         self.images = ImageCache(self.runner, lambda cfg, name: mod_image_path(cfg, name), self)
         self.images.ready.connect(self._image_ready)
+        self.detail_carousel = DetailCarouselController(self)
         self.library = LibraryController(self)
         self.library.changed.connect(self._library_state_changed)
-        self._detail_preview = None
         self._detail_selection_identity = ()
         self.errors = ErrorHistoryController(self)
         self.registry = WidgetRegistry()
@@ -192,6 +193,8 @@ class ModManagerGui(QtWidgets.QMainWindow):
         self.preset_sort_reverse = bool(self.cfg.get("preset_sort_reverse", False))
 
         self._build()
+        self.detail_carousel.attach(self.detail_scroll)
+        self._apply_background_transparency()
         self.activity = ActivityController(self)
         self.activity.changed.connect(self._operation_state_changed)
         self.image_prefetch = ImagePrefetchController(self)
@@ -206,6 +209,20 @@ class ModManagerGui(QtWidgets.QMainWindow):
             self.refresh_all()
         self.runner.queueChanged.connect(self._queue_changed)
         self.runner.activityChanged.connect(self._close_when_idle)
+
+    def _apply_background_transparency(self) -> None:
+        applied = self._window_background.apply(background_transparency(self.cfg))
+        self.settings.set_transparency_available(applied)
+
+    def paintEvent(self, event) -> None:
+        transparency = self._window_background.transparency
+        if transparency:
+            color = QtGui.QColor(self.theme.palette.bg)
+            color.setAlpha(colors.window_background_alpha(transparency))
+            with QtGui.QPainter(self) as painter:
+                painter.setCompositionMode(QtGui.QPainter.CompositionMode_Source)
+                painter.fillRect(event.rect(), color)
+        super().paintEvent(event)
 
     def _setup_com_drop_targets(self) -> None:
         from ..platform_utils import is_windows
@@ -244,6 +261,7 @@ class ModManagerGui(QtWidgets.QMainWindow):
         self.keyboard.shutdown()
         self.activity.shutdown()
         self.image_prefetch.shutdown()
+        self.detail_carousel.shutdown()
         self.library.shutdown()
         self.images.shutdown()
         self.motion.shutdown()
@@ -675,8 +693,9 @@ class ModManagerGui(QtWidgets.QMainWindow):
     def _apply_details_visibility(self) -> None:
         visible = bool(self.cfg.get("mod_details_visible", True))
         self.details_button.setChecked(visible)
+        was_hidden = self.detail_scroll.isHidden()
         self.detail_scroll.setVisible(visible)
-        if visible:
+        if visible and was_hidden:
             self._restore_tile_splitter_sizes()
 
     def _build_presets(self):
@@ -708,35 +727,28 @@ class ModManagerGui(QtWidgets.QMainWindow):
         return not self.operation_blocked and not set(names).intersection(self.runner.pending_mods)
 
     def _queue_config_save(self, keys) -> None:
-        values = {key: deepcopy(self.cfg[key]) for key in keys}
+        request = object()
+        for key in keys:
+            self._pending_config_values[key] = request, deepcopy(self.cfg[key])
         base = {}
 
         def before():
+            owned_keys = [key for key in keys if key in self._pending_config_values
+                          and self._pending_config_values[key][0] is request]
+            if not owned_keys:
+                return False
             base.update(deepcopy(self.cfg))
-            base.update(values)
+            for key in owned_keys:
+                _, value = self._pending_config_values.pop(key)
+                base[key] = value
             return True
 
-        def done(_result):
-            changed = any(self.cfg.get(key) != value for key, value in values.items())
-            self.cfg.update(values)
-            if not changed:
-                return
-            if "mod_view_mode" in values:
-                self.mod_view_mode.set(normalize_view_mode(values["mod_view_mode"]))
-                self._show_mod_view()
-            if "mod_details_visible" in values:
-                self._apply_details_visibility()
-            if "mod_sort_key" in values:
-                self.mod_sort_key = normalize_sort_key(values["mod_sort_key"])
-                self.mod_sort_reverse = bool(values["mod_sort_reverse"])
-                self.order_var.set(values["order_var"])
-                self.order_box.setCurrentText(values["order_var"])
-                self._update_mod_order_direction_button()
-                self._render_mods()
-            if "tile_size" in values:
-                self.tiles_view.viewport().update()
+        self.runner.run(t("saving_settings"), lambda: save_config(base), blocking=False, prepare=before)
 
-        self.runner.run(t("saving_settings"), lambda: save_config(base), done, blocking=False, prepare=before)
+    def _replace_config(self, cfg: dict) -> None:
+        cfg.update({key: value for key, (_, value) in self._pending_config_values.items()})
+        self.cfg = self.context.replace_config(cfg)
+        self.tile_delegate.cfg = cfg
 
     def _queue_changed(self) -> None:
         self.mods_model.set_active_mods(self.runner.pending_mods)
@@ -890,7 +902,7 @@ class ModManagerGui(QtWidgets.QMainWindow):
         self.mod_view_mode.set(mode)
         self.cfg["mod_view_mode"] = mode
         self._queue_config_save(("mod_view_mode",))
-        self._show_mod_view()
+        self._show_mod_view(refresh_detail=False)
 
     def _set_mod_order(self, text: str) -> None:
         options = self._mod_order_options()
@@ -913,12 +925,13 @@ class ModManagerGui(QtWidgets.QMainWindow):
     def _activate_mod_order(self, _index: int) -> None:
         self._set_mod_order(self.order_box.currentText())
 
-    def _show_mod_view(self) -> None:
+    def _show_mod_view(self, *, refresh_detail: bool = True) -> None:
         is_tiles = self._is_tile_view()
         self.mods_stack.setCurrentWidget((self.tiles_view if is_tiles else self.mods_table) if self.current_mods_shown else self.library_empty)
         self.view_list_button.setChecked(not is_tiles)
         self.view_tiles_button.setChecked(is_tiles)
-        self._refresh_selected_detail()
+        if refresh_detail:
+            self._refresh_selected_detail()
         self._apply_details_visibility()
 
     def _sort_mods(self, key: str) -> None:
@@ -1007,11 +1020,13 @@ class ModManagerGui(QtWidgets.QMainWindow):
         pending = self.runner.pending_mods
         for key, mods, installed in (("install_selected", selected, False), ("uninstall_selected", selected, True),
                                      ("install_page", self.current_mods_shown, False), ("uninstall_page", self.current_mods_shown, True)):
-            count = sum(mod.installed == installed and mod.name not in pending for mod in mods)
+            count = sum((mod.has_installation if installed else not mod.installed) and mod.name not in pending
+                        for mod in mods)
             button = self.mods_actions.button(key)
             button.setText(t(key, count=count))
             button.setEnabled(not self.operation_blocked and count > 0)
         self.mods_actions.button("rename_mod").setEnabled(enabled and len(selected) == 1)
+        self.mods_actions.button("mod_settings").setEnabled(enabled and len(selected) == 1)
 
     def _on_mod_selection_changed(self) -> None:
         self._update_mod_selection_actions()
@@ -1117,7 +1132,7 @@ class ModManagerGui(QtWidgets.QMainWindow):
             button.setEnabled(enabled and available is not False)
 
     def _clear_detail(self) -> None:
-        self._detail_preview = None
+        self.detail_carousel.detach()
         self._clear_layout(self.detail_layout)
 
     def _clear_layout(self, layout) -> None:
@@ -1193,7 +1208,7 @@ class ModManagerGui(QtWidgets.QMainWindow):
         button = text_button(
             _sys_str(action),
             t('value0_this_mod', value0=f'{action.capitalize()}'),
-            lambda i=index: self._toggle_selected_indexes([i]),
+            lambda i=index: self._toggle_selected_indexes([i], action),
             icon_name=action,
         )
         return button
@@ -1237,36 +1252,33 @@ class ModManagerGui(QtWidgets.QMainWindow):
         self.workspace.labels_list.setEnabled(enabled)
         self.label_filter_box.setEnabled(enabled)
 
-    def _confirm_overwrite(self, mods: list) -> bool:
-        """Ask before a copy install replaces files that are already in the game mods folder."""
-        names = existing_targets(mods)
-        if not names:
-            return True
-        question = OVERWRITE_QUESTION.format(message=overwrite_message(names))
-        return prompts.ask_yes_no(self, OVERWRITE_TITLE, question)
-
-    def _overwrite_preflight(self, mods, approved):
-        current = [replace(mod, copy_install=is_copy_install(self.cfg)) for mod in mods]
-        return not (set(existing_targets(current)) - approved) or self._confirm_overwrite(current)
+    def _choose_install_conflicts(self, mods) -> dict[InstallConflict, str] | None:
+        decisions = {}
+        for conflict in plan_install_conflicts(mods):
+            choice = prompts.choose_install_conflict(self, conflict)
+            if choice == "cancel":
+                return None
+            decisions[conflict] = choice
+        return decisions
 
     def _selected_mod_rows_for_state(self, installed: bool) -> list[int]:
         rows = self._selected_rows(self._current_mod_view())
         return [row + 1 for row in rows if row < len(self.current_mods_shown)
-                and self.current_mods_shown[row].installed == installed
+                and (self.current_mods_shown[row].has_installation if installed else not self.current_mods_shown[row].installed)
                 and self.current_mods_shown[row].name not in self.runner.pending_mods]
 
-    def _toggle_selected_indexes(self, indexes: list[int]) -> None:
+    def _toggle_selected_indexes(self, indexes: list[int], action: str = "toggle") -> None:
         if not indexes or self.operation_blocked:
             return
         selected = mods_by_indexes(self.current_mods_shown, indexes)
         selected = [mod for mod in selected if mod.name not in self.runner.pending_mods]
         if not selected:
             return
-        if not self._confirm_overwrite([m for m in selected if not m.installed]):
+        pending = [mod for mod in selected if not mod.installed and action != "uninstall"]
+        decisions = self._choose_install_conflicts(pending)
+        if decisions is None:
             return
         names = [m.name for m in selected]
-        pending = [mod for mod in selected if not mod.installed]
-        approved = set(existing_targets(pending))
 
         def done(result):
             self._set_status(result.summary())
@@ -1275,24 +1287,27 @@ class ModManagerGui(QtWidgets.QMainWindow):
 
         self.errors.run(
             t('updating_selected_mods'),
-            lambda: change_mods(selected, overwrite=True),
+            lambda: change_mods(selected, action=action, decisions=decisions),
             done,
             mod_names=tuple(names),
-            prepare=lambda: self._overwrite_preflight(pending, approved),
         )
 
     def _install_selected_mods(self) -> None:
-        self._toggle_selected_indexes(self._selected_mod_rows_for_state(False))
+        self._toggle_selected_indexes(self._selected_mod_rows_for_state(False), "install")
 
     def _uninstall_selected_mods(self) -> None:
-        self._toggle_selected_indexes(self._selected_mod_rows_for_state(True))
+        self._toggle_selected_indexes(self._selected_mod_rows_for_state(True), "uninstall")
 
     def _refresh_multi_detail(self, mods: list) -> None:
         self._clear_detail()
+        self.detail_carousel.reset_cursor()
         installed = sum(1 for mod in mods if mod.installed)
-        not_installed = len(mods) - installed
+        active = sum(1 for mod in mods if mod.has_installation)
+        not_installed = len(mods) - active
         self.detail_scroll.add_heading(t('value0_mods_selected', value0=f'{len(mods)}'), self.details_button.click)
         self._detail_row(t('installed_mods'), str(installed))
+        if active > installed:
+            self._detail_row(t("mod_partially_installed"), str(active - installed))
         self._detail_row(t('not_installed_mods'), str(not_installed))
         install_button = QtWidgets.QPushButton(t('install_value0', value0=f'{not_installed}'))
         install_button.setIcon(self._icon("install"))
@@ -1301,11 +1316,11 @@ class ModManagerGui(QtWidgets.QMainWindow):
         install_button.setProperty("actionAvailable", not_installed > 0)
         install_button.setSizePolicy(QtWidgets.QSizePolicy.Fixed, QtWidgets.QSizePolicy.Fixed)
         install_button.clicked.connect(self._install_selected_mods)
-        uninstall_button = QtWidgets.QPushButton(t('uninstall_value0', value0=f'{installed}'))
+        uninstall_button = QtWidgets.QPushButton(t('uninstall_value0', value0=f'{active}'))
         uninstall_button.setIcon(self._icon("uninstall"))
         uninstall_button.setToolTip(t('uninstall_selected_mods_that_are_installed'))
-        uninstall_button.setEnabled(installed > 0)
-        uninstall_button.setProperty("actionAvailable", installed > 0)
+        uninstall_button.setEnabled(active > 0)
+        uninstall_button.setProperty("actionAvailable", active > 0)
         uninstall_button.setSizePolicy(QtWidgets.QSizePolicy.Fixed, QtWidgets.QSizePolicy.Fixed)
         uninstall_button.clicked.connect(self._uninstall_selected_mods)
         self.detail_scroll.add_actions([install_button, uninstall_button,
@@ -1315,46 +1330,21 @@ class ModManagerGui(QtWidgets.QMainWindow):
         self._detail_label_row()
 
     def _detail_image(self, mod_name: str) -> None:
-        size = QtCore.QSize(tokens.DETAIL_DECODE_SIZE, tokens.DETAIL_DECODE_SIZE)
-        pixmap = self.images.request(self.cfg, mod_name, size, priority=True)
-        if pixmap is not None and pixmap.isNull():
-            return
-        image = DetailImageLabel(pixmap) if pixmap is not None else QtWidgets.QLabel(t("loading_preview"), self.detail_frame)
-        self._detail_preview = (mod_name, image, size)
-        self.detail_layout.addWidget(image)
-        self.detail_scroll.rescale_images()
+        snapshot = self.library.snapshot
+        self.detail_carousel.open(mod_name, snapshot.artwork.get(mod_name, ()) if snapshot else ())
 
-    def _image_ready(self, mod_name: str) -> None:
+    def _image_ready(self, key: ImageKey) -> None:
+        if not key.cover:
+            if self.detail_scroll.isVisible():
+                self.detail_carousel.image_ready(key.name)
+            return
+        if not self.tiles_view.isVisible():
+            return
         for row, mod in enumerate(self.current_mods_shown):
-            if mod.name == mod_name:
+            if mod.name == key.name:
                 index = self.mods_model.index(row, 0)
                 self.tiles_view.viewport().update(self.tiles_view.visualRect(index))
                 break
-        if self._detail_preview is None or self._detail_preview[0] != mod_name:
-            return
-        name, image, size = self._detail_preview
-        pixmap = self.images.request(self.cfg, name, size, priority=True)
-        if pixmap is not None:
-            if pixmap.isNull():
-                image.hide()
-                return
-            if isinstance(image, DetailImageLabel):
-                if image._source_pixmap.cacheKey() == pixmap.cacheKey():
-                    return
-                image.set_source_pixmap(pixmap)
-            else:
-                replacement = DetailImageLabel(pixmap, self.detail_frame)
-                self.detail_layout.replaceWidget(image, replacement)
-                image.hide()
-                image.deleteLater()
-                image = replacement
-                image.show()
-                self._detail_preview = (name, image, size)
-            self.detail_scroll.rescale_images()
-            if hasattr(self, "activity") and self.activity.detail_cover.frame is not None:
-                self.activity.detail_cover.refresh_content()
-            else:
-                self.motion.fade_in(image)
 
     def _detail_image_target_size(self, image: DetailImageLabel | None = None) -> QtCore.QSize:
         return self.detail_scroll.image_target_size(image)
@@ -1367,12 +1357,18 @@ class ModManagerGui(QtWidgets.QMainWindow):
     def _refresh_mod_detail(self, mod: ModItem | None) -> None:
         self._clear_detail()
         if mod is None:
+            self.detail_carousel.reset_cursor()
             self.detail_scroll.add_heading(t('no_mod_selected'), self.details_button.click)
             self.detail_scroll.add_text_row(t('details'), t('select_a_mod_to_see_its_information_and_available_actions'))
             return
-        self.detail_scroll.add_heading(mod.name, self.details_button.click, self._rename_selected_mod)
+        self.detail_scroll.add_heading(
+            mod.display_name, self.details_button.click, self._rename_selected_mod, self._open_mod_settings,
+        )
+        status = "installed_mods" if mod.installed else "not_installed_mods"
+        if mod.partially_installed:
+            status = "mod_partially_installed"
         self.detail_scroll.add_flow_row([
-            QtWidgets.QLabel(t('installed_mods') if mod.installed else t('not_installed_mods')),
+            QtWidgets.QLabel(t(status)),
             self._detail_favorite_button(mod), self._detail_state_button(mod),
             icon_button("delete", t("trash_help"), self._delete_selected_mods,
                         accessible_name=t("trash_delete_mods")),
@@ -1383,11 +1379,20 @@ class ModManagerGui(QtWidgets.QMainWindow):
             self._detail_row(t('grouped_files'), ", ".join(f.src.name for f in mod.files))
         self._detail_path_row(t('source'), mod.src)
         self._detail_path_row(t('destination'), mod.dest)
+        if mod.custom_settings.mode == "custom":
+            self.detail_scroll.add_fields([
+                (t("mod_settings_mode"), t("mod_settings_custom")),
+                (t("install_method"), t("mod_settings_copy" if mod.copy_install else "mod_settings_link")),
+            ])
+        if mod.custom_mod_mode:
+            self._detail_row(ARCHIVE_CUSTOM_MOD_MODE_FIELD.label, t(f"mod_mode_{mod.custom_mod_mode}"))
         self._detail_image(mod.name)
         self.detail_layout.addStretch(1)
 
     def _invalidate_mod_image(self, mod_name: str) -> None:
         self.tile_delegate.clear_cache(mod_name)
+        if self.detail_carousel.mod_name == mod_name:
+            self.detail_carousel.reset_cursor()
         for row, mod in enumerate(self.current_mods_shown):
             if mod.name == mod_name:
                 index = self.mods_model.index(row, 0)
@@ -1399,7 +1404,8 @@ class ModManagerGui(QtWidgets.QMainWindow):
         if reload_artwork:
             from .label_artwork import invalidate_label_icons
             invalidate_label_icons()
-            self.images.reset()
+            self.tile_delegate.clear_cache()
+            self.detail_carousel.reset_cursor()
         self.refresh_mods()
 
     def refresh_mods(self, selected_names: List[str] | None = None) -> None:
@@ -1410,6 +1416,8 @@ class ModManagerGui(QtWidgets.QMainWindow):
             self.library.refresh(selected_names)
 
     def _clear_library_models(self) -> None:
+        self.tile_delegate.set_artwork({})
+        self.detail_carousel.reset_cursor()
         self.current_mod_items = []
         self.current_mod_names = []
         self.current_mods_shown = []
@@ -1429,6 +1437,7 @@ class ModManagerGui(QtWidgets.QMainWindow):
         self._show_mod_view()
 
     def _apply_library_snapshot(self, selected_names=None) -> None:
+        self.tile_delegate.set_artwork(self.library.snapshot.artwork)
         self._render_mods(selected_names)
         self.refresh_presets()
         self.refresh_broken()
@@ -1631,30 +1640,38 @@ class ModManagerGui(QtWidgets.QMainWindow):
         page, label_filter, search, order = self._view_args()
         targets = tuple(mod for mod in self.current_mods_shown
                         if not mod.installed and mod.name not in self.runner.pending_mods)
-        if not targets or not self._confirm_overwrite(list(targets)):
+        if not targets:
             return
-        approved = set(existing_targets(list(targets)))
+        decisions = self._choose_install_conflicts(targets)
+        if decisions is None:
+            return
 
         def done(result):
             target_page, operation = result
             total = len(operation.items)
-            self._set_status(t('installed_value0_value1_on_page_value2_errors_value3', value0=f'{total - operation.errors}', value1=f'{total}', value2=f'{target_page}', value3=f'{operation.errors}'))
+            installed = sum(item.action == "installed" and item.success for item in operation.items)
+            status = t('installed_value0_value1_on_page_value2_errors_value3', value0=f'{installed}', value1=f'{total}', value2=f'{target_page}', value3=f'{operation.errors}')
+            incomplete = OperationResult(tuple(item for item in operation.items if item.action in {"partial", "skipped"}))
+            self._set_status(f"{status} {incomplete.summary()}" if incomplete.items else status)
             self.refresh_mods()
             self.refresh_presets()
 
         favorite_only = self.filters.mode == "favorite"
-        view_args = (deepcopy(self.cfg), page, label_filter, search, order, favorite_only, True)
+        view_args = (deepcopy(self.cfg), page, label_filter, search, order, favorite_only)
         state_filter = self.filters.state
-        self.errors.run(t('installing_mods'), lambda: change_mods_page(*view_args, state_filter=state_filter, targets=targets),
-                        done, mod_names=tuple(mod.name for mod in targets),
-                        prepare=lambda: self._overwrite_preflight(list(targets), approved))
+        self.errors.run(
+            t('installing_mods'),
+            lambda: change_mods_page(*view_args, state_filter=state_filter, targets=targets, decisions=decisions),
+            done,
+            mod_names=tuple(mod.name for mod in targets),
+        )
 
     def _uninstall_page(self) -> None:
         if self.operation_blocked:
             return
         page, label_filter, search, order = self._view_args()
         targets = tuple(mod for mod in self.current_mods_shown
-                        if mod.installed and mod.name not in self.runner.pending_mods)
+                        if mod.has_installation and mod.name not in self.runner.pending_mods)
         if not targets:
             return
 
@@ -1730,14 +1747,18 @@ class ModManagerGui(QtWidgets.QMainWindow):
         self._run_action(t('removing_label') if remove else t('adding_label'), lambda: action(label, targets), done, mod_names=targets)
 
     def _save_preset(self) -> None:
-        name = self.preset_name.text().strip()
-        if not name:
-            prompts.show_error(self, t('preset'), t('enter_preset_name'))
-            return
-
-        if self.operation_blocked or name in self.runner.pending_presets:
+        if self.operation_blocked:
             return
         cfg = deepcopy(self.cfg)
+        snapshot = self.library.snapshot
+        if snapshot is None:
+            return
+        choice = prompts.choose_preset_creation(self, snapshot)
+        if choice is None:
+            return
+        name, mod_names = choice
+        if self.operation_blocked or not name or name in self.runner.pending_presets:
+            return
 
         def done(result):
             ok, message = result
@@ -1745,7 +1766,8 @@ class ModManagerGui(QtWidgets.QMainWindow):
             if ok:
                 self.refresh_presets()
 
-        self._run_action(t('saving_preset'), lambda: save_preset_from_installed(cfg, name), done, preset_names=(name,))
+        self._run_action(t('saving_preset'), lambda: save_preset(name, mod_names), done,
+                         preset_names=(name,), config=cfg)
 
     def _toggle_selected_presets(self, names: list[str] | None = None) -> None:
         if self.operation_blocked:
@@ -1765,17 +1787,17 @@ class ModManagerGui(QtWidgets.QMainWindow):
                 break
             plan = current
             self._set_status(t("preset_changed"))
-        if not self._confirm_overwrite([change.mod for change in plan.changes if change.action == "install"]):
-            return
         installing = [change.mod for change in plan.changes if change.action == "install"]
-        approved = set(existing_targets(installing))
+        decisions = self._choose_install_conflicts(installing)
+        if decisions is None:
+            return
 
         def prepare():
-            return self._overwrite_preflight(installing, approved)
+            validate_preset_plan(plan, self.cfg)
+            return True
 
         def work():
-            validate_preset_plan(plan)
-            return "", execute_preset_plan(plan, True)
+            return "", execute_preset_plan(plan, decisions=decisions)
 
         def done(result):
             message, _operation = result
@@ -1841,15 +1863,16 @@ class ModManagerGui(QtWidgets.QMainWindow):
         self.settings.save()
 
     def apply_saved_settings(self, new_cfg: dict, theme_changed: bool) -> None:
-        self.cfg = self.context.replace_config(new_cfg)
+        self._replace_config(new_cfg)
+        self._apply_background_transparency()
         self.motion.set_enabled(bool(new_cfg.get("gui_animations_enabled", True)))
-        self.tile_delegate.cfg = new_cfg
         self.trash.view.cfg = self.cfg
         self.trash.view.tile_delegate.cfg = self.cfg
         self.trash.view.set_mode(self.cfg.get("trash_view_mode", "list"), persist=False)
         self._apply_state_column_width()
         self.mod_view_mode.set(normalize_view_mode(self.cfg.get("mod_view_mode")))
         self._show_mod_view()
+        self.detail_carousel.interval_changed()
         if theme_changed:
             self._refresh_theme()
         self._set_status(SETTINGS_SAVED)
@@ -1949,7 +1972,10 @@ class ModManagerGui(QtWidgets.QMainWindow):
         self._import_regular_paths(paths, image_target_name)
 
     def _import_regular_paths(self, paths: List[Path], image_target_name: str = "") -> None:
+        release = getattr(paths, "close", None)
         if not ensure_paths(self.cfg):
+            if release:
+                release()
             return
         existing = {m.name for m in self.current_mod_items}
         if directory_mode(self.cfg) and any(path.is_file() and not is_image_file(path) for path in paths):
@@ -1965,17 +1991,25 @@ class ModManagerGui(QtWidgets.QMainWindow):
                     imported_names[member.name] = source.name
             else:
                 imported_names[source.name] = name or source.name
-        for path in paths:
-            if is_image_file(path):
-                if path.stem in dropped_mods:
-                    mod_name = imported_names.get(path.stem, "")
-                else:
-                    mod_name = image_target_name or self._choose_mod_for_image(path.stem)
-                if mod_name:
-                    tasks.append(("image", path, mod_name, False))
-                    image_mods.append(mod_name)
+        image_paths = [path for path in paths if is_image_file(path)]
+        images_only = bool(image_paths) and len(image_paths) == len(paths)
+        if images_only and not image_target_name:
+            image_target_name = self._choose_mod_for_image(image_paths[0].stem)
+        for path in image_paths:
+            if path.stem in dropped_mods:
+                mod_name = imported_names.get(path.stem, "")
+                kind = "new_mod_image"
+            else:
+                mod_name = image_target_name
+                if not mod_name and not images_only:
+                    mod_name = self._choose_mod_for_image(path.stem)
+                if not self._mods_available([mod_name]):
+                    continue
+                kind = "image"
+            if mod_name:
+                tasks.append((kind, path, mod_name, False))
+                image_mods.append(mod_name)
         if not tasks:
-            release = getattr(paths, "close", None)
             if release:
                 release()
             return
@@ -1998,7 +2032,6 @@ class ModManagerGui(QtWidgets.QMainWindow):
             try:
                 return _run_import_batch(cfg, tasks)
             finally:
-                release = getattr(paths, "close", None)
                 if release:
                     release()
 
@@ -2026,11 +2059,18 @@ class ModManagerGui(QtWidgets.QMainWindow):
         if not self.busy and self.library.ready:
             self.previews.choose()
 
+    def _add_mod_images(self) -> None:
+        if not self.busy and self.library.ready:
+            self.previews.choose_add()
+
     def _delete_selected_mods(self) -> None:
         self.trash.remove_mods()
 
     def _rename_selected_mod(self) -> None:
         self.renames.open()
+
+    def _open_mod_settings(self) -> None:
+        self.mod_settings.open()
 
 
 def _app_icon() -> QtGui.QIcon | None:

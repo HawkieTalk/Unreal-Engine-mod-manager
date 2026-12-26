@@ -15,6 +15,33 @@ from tests.cli_support import CliEnvironment
 
 
 class CliRequestTests(CliEnvironment, unittest.TestCase):
+    def test_image_interval_stores_positive_whole_seconds(self):
+        option = "--mod-image-interval-seconds"
+        key = "mod_image_interval_seconds"
+        self.assertEqual(storage.load_config()[key], 5)
+        for value in ("1", "60", "61", "120", "100000000000000000000"):
+            with self.subTest(value=value):
+                code, _output, errors = self.request(["settings", "set", option, value])
+                self.assertEqual(code, 0, errors)
+                self.assertEqual(storage.load_config()[key], int(value))
+        for value in ("0", "-1", "1.5", "1 min", "1%"):
+            with self.subTest(value=value):
+                self.assertEqual(self.request(["settings", "set", option, value])[0], 2)
+                self.assertEqual(storage.load_config()[key], 100000000000000000000)
+
+    def test_background_transparency_accepts_percentages_and_preserves_the_last_valid_value(self):
+        option = "--gui-background-transparency-percent"
+        key = "gui_background_transparency_percent"
+        for value in (0, 50, 100):
+            with self.subTest(value=value):
+                code, _output, errors = self.request(["settings", "set", option, str(value)])
+                self.assertEqual(code, 0, errors)
+                self.assertEqual(storage.load_config()[key], value)
+        for value in ("-1", "101", "broken"):
+            with self.subTest(value=value):
+                self.assertEqual(self.request(["settings", "set", option, value])[0], 2)
+                self.assertEqual(storage.load_config()[key], 100)
+
     def test_help_and_version_never_load_configuration(self):
         for argv in ([], ["help"], ["help", "mods", "toggle"], ["--help"], ["--version"], ["mods"], ["games"], ["presets"], ["settings"], ["broken"]):
             with self.subTest(argv=argv), patch("mod_manager.cli.load_config", side_effect=AssertionError("loaded")):
@@ -100,7 +127,7 @@ class CliRequestTests(CliEnvironment, unittest.TestCase):
     def test_copy_overwrite_requires_flag_and_preserves_source(self):
         self.add_mods("a.pak")
         (self.game / "a.pak").write_text("old", encoding="utf-8")
-        self.assertEqual(self.request(["mods", "install"])[0], 0)
+        self.assertEqual(self.request(["mods", "install"])[0], 1)
         self.assertEqual((self.game / "a.pak").read_text(), "old")
         self.cfg["game_profiles"][0]["mod_group_extensions"] = ".pak,.utoc"
         self.add_mods("a.utoc")
@@ -116,7 +143,7 @@ class CliRequestTests(CliEnvironment, unittest.TestCase):
         real_copy = links.copy_path
         def copy(source, destination, overwrite=False):
             return (False, "access denied") if source.name == "b.pak" else real_copy(source, destination, overwrite)
-        with patch("mod_manager.links.copy_path", side_effect=copy):
+        with patch("mod_manager.install_transaction.copy_path", side_effect=copy):
             code, output, error = self.request(["mods", "install"])
         self.assertEqual(code, 1)
         self.assertIn("Installed 1/2", output)
@@ -129,7 +156,9 @@ class CliRequestTests(CliEnvironment, unittest.TestCase):
         self.add_mods("a.pak")
         self.request(["mods", "install"])
         for command, operands in (("uninstall", []), ("toggle", ["1"])):
-            with self.subTest(command=command), patch("mod_manager.mods.remove_path", return_value=(False, "locked")):
+            with self.subTest(command=command), patch(
+                "mod_manager.install_transaction._move_no_replace", side_effect=PermissionError("locked"),
+            ):
                 code, output, errors = self.request(["mods", command, *operands])
             self.assertEqual(code, 1)
             self.assertIn("Errors: 1", output)
@@ -156,6 +185,23 @@ class CliRequestTests(CliEnvironment, unittest.TestCase):
         self.assertLess(output.index("game_mods_dir:"), output.index("mods_source_dir:"))
         self.assertEqual(self.request(["settings", "set"])[0], 0)
         self.assertEqual(self.config.read_bytes(), before)
+
+    def test_custom_archive_settings_are_global_and_keep_the_extension_list_when_disabled(self):
+        before = storage.load_config()
+        self.assertIs(before["custom_archive_import"], False)
+        code, _output, error = self.request([
+            "settings", "set", "--custom-archive-import", "--custom-mod-extensions", "INI,.Zip",
+        ])
+        self.assertEqual(code, 0, error)
+        cfg = storage.load_config()
+        self.assertIs(cfg["custom_archive_import"], True)
+        self.assertEqual(cfg["custom_mod_extensions"], "INI,.Zip")
+        self.assertEqual(cfg["mod_extensions"], before["mod_extensions"])
+        self.assertEqual(cfg["game_profiles"], before["game_profiles"])
+        self.assertEqual(self.request(["settings", "set", "--no-custom-archive-import"])[0], 0)
+        cfg = storage.load_config()
+        self.assertIs(cfg["custom_archive_import"], False)
+        self.assertEqual(cfg["custom_mod_extensions"], "INI,.Zip")
 
     def test_presets_save_list_toggle_delete(self):
         self.add_mods("a.pak")
@@ -209,7 +255,7 @@ class CliRequestTests(CliEnvironment, unittest.TestCase):
         self.add_mods("a.pak")
         self.request(["mods", "install"])
         self.request(["presets", "save", "one"])
-        with patch("mod_manager.mods.remove_path", return_value=(False, "locked")):
+        with patch("mod_manager.install_transaction._move_no_replace", side_effect=PermissionError("locked")):
             code, _output, errors = self.request(["presets", "toggle", "1"])
         self.assertEqual(code, 1)
         self.assertIn("locked", errors)

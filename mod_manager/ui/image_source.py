@@ -4,8 +4,6 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable
 
-from PySide6 import QtGui
-
 from ..dragdrop import read_clipboard_paths
 from ..i18n import t
 from ..log import logger
@@ -25,12 +23,6 @@ class PreviewSource:
                 release()
             except OSError as exc:
                 logger.warning(t("cannot_release_temporary_preview_s"), exc)
-
-
-def read_preview_image(path: Path) -> QtGui.QImage:
-    reader = QtGui.QImageReader(str(path))
-    reader.setAutoTransform(True)
-    return reader.read()
 
 
 def clipboard_source(paths_reader=None, image_reader=None, *, strict=False) -> PreviewSource | None:

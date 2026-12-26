@@ -8,8 +8,9 @@ from . import settings_schema
 from .cli_environment import configured_path, diagnose, prepare_paths, require_paths
 from .cli_parser import build_parser
 from .folder_actions import open_folder
+from .install_conflicts import InstallConflict, InstallDecisions, plan_install_conflicts
 from .mods import (
-    add_favorites_to_mods, add_label_to_mods, change_mods, existing_targets,
+    add_favorites_to_mods, add_label_to_mods, change_mods,
     list_broken_links, mods_view, overwrite_message, remove_favorites_from_mods,
     remove_label_from_mods,
 )
@@ -49,7 +50,7 @@ def _print_mods(cfg: Dict, page: int, label: str, search: str, order: str, favor
     items, shown, page, pages, labels = view if view is not None else _filtered_mods_view(cfg, page, label, search, order, favorite_only)
     print(f"Page {page}/{pages}")
     for index, mod in enumerate(shown, 1):
-        mark = "X" if mod.installed else " "
+        mark = "X" if mod.installed else "~" if mod.partially_installed else " "
         if not cfg.get("game_mods_dir"):
             mark = "?"
         print(f"{'#' if interactive else ''}{index}. [{mark}] {mod.name} [{labels.get(mod.name, '-')}]")
@@ -82,13 +83,18 @@ def _print_presets(cfg: Dict, page: int, *, interactive: bool = False) -> int:
     return 0
 
 
-def _allow_overwrite(pending: list, overwrite: bool) -> bool:
-    names = existing_targets(pending) if not overwrite else []
-    if names:
-        report_error(overwrite_message(names))
-        print("Re-run with --overwrite to replace them.", file=sys.stderr)
-        return False
-    return True
+def _install_decisions(args: argparse.Namespace, pending: list) -> InstallDecisions | None:
+    conflicts = plan_install_conflicts(pending)
+    if args.choose_conflicts is not None and not args.overwrite:
+        return args.choose_conflicts(conflicts)
+    if args.overwrite:
+        return {conflict: "replace" for conflict in conflicts if conflict.replaceable}
+    if conflicts:
+        report_error(overwrite_message([str(conflict.destination) for conflict in conflicts]))
+        if any(conflict.replaceable for conflict in conflicts):
+            print("Re-run with --overwrite to replace compatible unmanaged files.", file=sys.stderr)
+        return None
+    return {}
 
 
 def _mods_selection(args, cfg):
@@ -132,9 +138,10 @@ def _run_mods(args: argparse.Namespace, cfg: Dict) -> int:
         return 0
     if args.mods_cmd in {"install", "uninstall", "toggle"}:
         pending = [mod for mod in targets if not mod.installed]
-        if args.mods_cmd != "uninstall" and not _allow_overwrite(pending, args.overwrite):
+        decisions = {} if args.mods_cmd == "uninstall" else _install_decisions(args, pending)
+        if decisions is None:
             return 1
-        result = change_mods(targets, args.mods_cmd, getattr(args, "overwrite", False))
+        result = change_mods(targets, args.mods_cmd, decisions=decisions)
         result = _recover_links(args, cfg, result)
         print(f"Page {page}. {result.summary()}")
         for item in result.items:
@@ -219,10 +226,11 @@ def _run_presets(args: argparse.Namespace, cfg: Dict) -> int:
     require_paths(cfg)
     installed = {mod.name for mod in mods_view(cfg, 1, "", "", "d")[0] if mod.installed}
     work, _missing = preset_mods_to_install(cfg, names)
-    if not _allow_overwrite(work, args.overwrite):
+    decisions = _install_decisions(args, work)
+    if decisions is None:
         return 1
     installing = preset_install_names(names, installed)
-    message, result, messages = _toggle_presets_result(cfg, names, installed, args.overwrite)
+    message, result, messages = _toggle_presets_result(cfg, names, installed, False, decisions=decisions)
     recovered = _recover_links(args, cfg, result, installing)
     if recovered is not result:
         message = recovered.summary()
@@ -351,10 +359,12 @@ def _run_help(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
 def run_cli(
     argv: List[str] | None = None, *,
     recover_links: Callable[[dict, OperationResult, tuple[str, ...]], OperationResult] | None = None,
+    choose_conflicts: Callable[[tuple[InstallConflict, ...]], InstallDecisions | None] | None = None,
 ) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
     args.recover_links = recover_links
+    args.choose_conflicts = choose_conflicts
     if args.cmd == "help":
         return _run_help(args, parser)
     if args.cmd is None or any(getattr(args, key, False) is None for key in ("mods_cmd", "presets_cmd", "games_cmd", "settings_cmd", "broken_cmd")):

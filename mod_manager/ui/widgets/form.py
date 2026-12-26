@@ -7,6 +7,7 @@ from typing import Callable
 from PySide6 import QtCore, QtGui, QtWidgets
 
 from ...settings_schema import CHOICE, COLOR, FLAG, FONT, INT, PATH, TEXT, SHORTCUTS, FieldSpec
+from .duration_spin_box import DurationSpinBox
 from .shortcut_editor import ShortcutSettings
 from ..theme import tokens
 from .buttons import icon_button
@@ -34,6 +35,8 @@ def read_field(widget: QtWidgets.QWidget):
         return widget.values()
     if isinstance(widget, QtWidgets.QCheckBox):
         return widget.isChecked()
+    if isinstance(widget, (QtWidgets.QSpinBox, DurationSpinBox)):
+        return str(widget.value())
     if isinstance(widget, QtWidgets.QComboBox):
         return widget.currentData() if widget.property("usesChoiceData") else widget.currentText()
     return widget.text()
@@ -44,6 +47,8 @@ def write_field(widget: QtWidgets.QWidget, value) -> None:
         widget.set_values(value)
     elif isinstance(widget, QtWidgets.QCheckBox):
         widget.setChecked(bool(value))
+    elif isinstance(widget, (QtWidgets.QSpinBox, DurationSpinBox)):
+        widget.setValue(int(value))
     elif isinstance(widget, QtWidgets.QComboBox):
         if widget.property("usesChoiceData"):
             widget.setCurrentIndex(widget.findData(value))
@@ -82,6 +87,16 @@ def build_field(spec: FieldSpec, value, parent=None) -> QtWidgets.QWidget:
         if value and widget.findText(str(value)) < 0:
             widget.addItem(str(value))
         widget.setCurrentText(str(value or ""))
+    elif spec.uses_spin_box:
+        if spec.duration:
+            widget = DurationSpinBox(spec.minimum, parent)
+            widget.setMinimumWidth(tokens.FORM_SHORT_FIELD_WIDTH)
+        else:
+            widget = QtWidgets.QSpinBox(parent)
+            widget.setRange(spec.minimum, spec.maximum)
+            widget.setSuffix(spec.suffix)
+        widget.setValue(int(value))
+        return fixed_size_policy(widget)
     elif spec.kind == COLOR:
         widget = QtWidgets.QLineEdit(str(value or ""), parent)
         widget.setReadOnly(True)
@@ -162,6 +177,8 @@ class FormBuilder:
 
         label = QtWidgets.QLabel(spec.label, self.host)
         label.setToolTip(spec.tooltip)
+        if spec.uses_spin_box:
+            label.setBuddy(field)
         label.setMinimumWidth(tokens.FORM_LABEL_MIN_WIDTH)
         return field, label, container
 

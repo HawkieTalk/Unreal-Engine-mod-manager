@@ -10,6 +10,7 @@ from PySide6 import QtCore, QtGui, QtTest, QtWidgets
 
 from mod_manager.models import OperationItem
 from mod_manager.preset_plan import PresetChange, PresetPlan, execute_preset_plan
+from mod_manager.storage_policy import storage_policy
 from mod_manager.progress import Progress, reporting
 from mod_manager.ui.image_cache import ImageCache
 from mod_manager.ui.theme import colors, tokens
@@ -334,9 +335,17 @@ class MotionRefinementTests(WindowTestCase):
     def test_preset_progress_brackets_real_results_and_exception(self):
         with tempfile.TemporaryDirectory() as temporary, patch("mod_manager.mods.mark_mods_managed"):
             root = Path(temporary)
-            source = root / "source.pak"
+            source_dir, game_dir = root / "source", root / "game"
+            source_dir.mkdir()
+            game_dir.mkdir()
+            cfg = dict(self.window.cfg, mods_source_dir=str(source_dir), game_mods_dir=str(game_dir), install_mode="copy")
+            for key, path in (("CONFIG_PATH", root / "config.json"), ("LABELS_PATH", root / "labels.json"),
+                              ("PRESETS_PATH", root / "presets.json"), ("PROFILE_DATA_DIR", root / "profiles")):
+                self.enterContext(patch(f"mod_manager.storage.{key}", path))
+            self.enterContext(storage_policy(config=cfg))
+            source = source_dir / "ui.pak"
             source.write_bytes(b"mod")
-            mod = replace(self.mods[1], src=source, dest=root / "installed.pak", copy_install=True)
+            mod = replace(self.mods[1], src=source, dest=game_dir / "ui.pak", copy_install=True)
             plan = PresetPlan((), (("good", (mod.name,)), ("missing", ("absent",))),
                               (PresetChange("good", mod.name, "install", mod),
                                PresetChange("missing", "absent", "missing")))
@@ -414,7 +423,7 @@ class PreviewPrefetchTests(WindowTestCase):
         cache.request(self.cfg, "selected", size, priority=True)
         order = []
         with patch("mod_manager.ui.image_cache.decode_image", side_effect=lambda cfg, key, path: (
-                order.append(key.name) or QtGui.QImage(20, 20, QtGui.QImage.Format_ARGB32))):
+                order.append(key.name) or QtGui.QImage(20, 20, QtGui.QImage.Format_ARGB32), None, None)):
             while runner.jobs:
                 self.assertLessEqual(len(runner.jobs), tokens.IMAGE_WORKERS)
                 self.assertLessEqual(len(cache._pending), tokens.IMAGE_PENDING_LIMIT)
@@ -434,7 +443,7 @@ class PreviewPrefetchTests(WindowTestCase):
         cache.set_tile_window(self.cfg, [(f"new-{index}", size) for index in range(10)])
         order = []
         with patch("mod_manager.ui.image_cache.decode_image", side_effect=lambda cfg, key, path: (
-                order.append(key.name) or QtGui.QImage())):
+                order.append(key.name) or QtGui.QImage(), None, None)):
             while runner.jobs:
                 runner.complete()
         self.assertEqual(set(order), {"old-0", "old-1", *(f"new-{index}" for index in range(10))})

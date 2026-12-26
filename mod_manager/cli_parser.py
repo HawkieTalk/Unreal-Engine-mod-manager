@@ -223,7 +223,7 @@ def build_parser() -> argparse.ArgumentParser:
             settings_set.add_argument(flag, action=argparse.BooleanOptionalAction, default=None, help=spec.tooltip)
         elif spec.kind == settings_schema.CHOICE:
             settings_set.add_argument(flag, choices=list(spec.choices), help=spec.tooltip)
-        elif spec.kind == settings_schema.INT:
+        elif spec.kind == settings_schema.INT and spec.minimum is not None and spec.minimum > 0:
             settings_set.add_argument(flag, type=positive_number, help=spec.tooltip)
         else:
             settings_set.add_argument(flag, help=spec.tooltip)

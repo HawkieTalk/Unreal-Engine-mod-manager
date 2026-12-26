@@ -2,6 +2,8 @@ from __future__ import annotations
 
 import unittest
 
+from mod_manager.i18n import t
+
 from tests.qt_support import qt_available
 from tests.window_fixture import WindowTestCase
 
@@ -20,12 +22,17 @@ EXPECTED_TOOLBAR = (
 )
 
 EXPECTED_ACTIONS = (
-    ("manage", "Mods", ("Rename this mod and update its files, active installation, labels, favorites and presets in every linked profile.", "Move selected mods to trash")),
+    ("manage", "Mods", (
+        "Rename this mod and update its files, active installation, labels, favorites and presets in every linked profile.",
+        t("mod_settings_help"),
+        "Move selected mods to trash",
+    )),
     ("state", "Install", (
         "Install all mods on the current page", "Uninstall all mods on the current page", "Install selected mods", "Uninstall selected mods",
     )),
     ("preview", "Preview", (
         "Set preview image for selected mods from the clipboard or a file; confirm when applying to multiple mods",
+        t("add_mod_images_help"),
     )),
     ("page", "Page", ("Previous mods page", "Next mods page")),
 )
@@ -165,7 +172,8 @@ class PageToolbarSectionTest(WindowTestCase):
         toolbar = self.window.presets_toolbar
         self.assertEqual(toolbar.section_order(), ["preset", "page"])
         self.assertEqual([section.title for section in toolbar.sections.values()], ["Presets", "Page"])
-        self.assertIn(self.window.preset_name, toolbar.sections["preset"].widgets())
+        self.assertIn(toolbar.button("save"), toolbar.sections["preset"].widgets())
+        self.assertEqual(toolbar.button("save").toolTip(), "Create preset")
         self.assertIn(self.window.preset_page_label, toolbar.sections["page"].widgets())
         self.assertEqual(set(toolbar.buttons), {"prev_page", "next_page", "save", "toggle", "delete"})
 

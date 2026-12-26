@@ -255,10 +255,12 @@ class NavigationTests(CliEnvironment, unittest.TestCase):
         self.cfg["game_profiles"][0]["mod_group_extensions"] = ".pak,.utoc"
         self.write_config()
         (self.game / "c.pak").write_text("old", encoding="utf-8")
-        code, output, error = self.interact(["3", "/install 2", "n", "/install 2", "y", "/back", "0"])
+        code, output, error = self.interact(["3", "/install 2", "c", "/install 2", "r", "/back", "0"])
         self.assertEqual(code, 0, error)
         self.assertIn("c.pak", output)
         self.assertIn("Cancelled", output)
+        self.assertIn("Incoming:", output)
+        self.assertIn("Existing:", output)
         self.assertEqual((self.game / "c.pak").read_text(), "c.pak")
         self.assertFalse((self.game / "a.pak").exists())
 

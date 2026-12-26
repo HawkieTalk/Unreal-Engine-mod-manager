@@ -6,6 +6,7 @@ from unittest.mock import patch
 
 from tests.cli_support import CliEnvironment
 from mod_manager import storage
+from mod_manager.artwork import ARTWORK_SUFFIX, read_artwork
 from mod_manager.label_icons import icon_path, store_icon
 from mod_manager.labels import LabelDefinition, LabelState, merge_label_states
 from mod_manager.mods import discover_mods
@@ -36,7 +37,19 @@ class LabelIconStorageTests(CliEnvironment, unittest.TestCase):
         storage.set_active_game_profile(cfg, "test-game")
         storage.save_config(cfg)
         self.assertEqual(storage.load_label_state().definitions["Renamed"].icon, reference)
-        self.assertEqual(icon_path(reference).read_bytes(), b"synthetic icon")
+        self.assertTrue(reference.endswith(ARTWORK_SUFFIX))
+        self.assertEqual(read_artwork(icon_path(reference)), b"synthetic icon")
+
+    def test_previous_png_reference_remains_in_label_metadata(self):
+        reference = "label-icons/" + "a" * 64 + ".png"
+        state = LabelState({"Legacy": LabelDefinition(icon=reference)})
+        path = icon_path(reference)
+        path.parent.mkdir(parents=True)
+        path.write_bytes(b"previous icon")
+        storage.save_label_state(state)
+        self.assertEqual(storage.load_label_state(), state)
+        self.assertIsNone(read_artwork(path))
+        self.assertEqual(path.read_bytes(), b"previous icon")
 
     def test_icon_merge_preserves_independent_edits_and_reports_conflicts(self):
         saved = LabelState({"A": LabelDefinition()})
@@ -63,10 +76,10 @@ class LabelIconStorageTests(CliEnvironment, unittest.TestCase):
     def test_failed_icon_publication_keeps_prior_files_and_removes_temporary_file(self):
         reference = store_icon(b"original")
         before = self.snapshot()
-        with patch("mod_manager.label_icons.os.replace", side_effect=PermissionError("locked")):
+        with patch("mod_manager.artwork.os.replace", side_effect=PermissionError("locked")):
             with self.assertRaises(PermissionError):
                 store_icon(b"replacement")
-        self.assertEqual(icon_path(reference).read_bytes(), b"original")
+        self.assertEqual(read_artwork(icon_path(reference)), b"original")
         self.assertEqual(self.snapshot(), before)
 
     def test_trash_restores_deleted_label_definition_and_retains_icon(self):
@@ -138,4 +151,3 @@ class TrashInternalArtworkTests(CliEnvironment, unittest.TestCase):
         self.assertIsNone(preview_path(entry, cfg))
         entry.data["mod_icon_path"] = "missing.png"
         self.assertIsNone(preview_path(entry, cfg))
-

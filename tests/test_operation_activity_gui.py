@@ -10,6 +10,7 @@ from PySide6 import QtCore, QtGui, QtWidgets
 from mod_manager.models import OperationResult
 from mod_manager.mods import apply_mods_batch_result, deactivate_mod_result
 from mod_manager.progress import Progress, reporting
+from mod_manager.storage_policy import storage_policy
 from mod_manager.ui.models.mod_model import BUSY_ROLE
 from mod_manager.ui.task_runner import TaskRunner
 from mod_manager.ui.theme import tokens
@@ -336,10 +337,18 @@ class OperationActivityGuiTests(WindowTestCase):
     def test_domain_progress_brackets_real_copy_install_and_failed_removal(self):
         temporary = tempfile.TemporaryDirectory()
         self.addCleanup(temporary.cleanup)
-        source = Path(temporary.name) / "source.pak"
-        destination = Path(temporary.name) / "game.pak"
+        root = Path(temporary.name)
+        source_dir, game_dir = root / "source", root / "game"
+        source_dir.mkdir()
+        game_dir.mkdir()
+        source, destination = source_dir / "ui.pak", game_dir / "ui.pak"
         source.write_text("payload", encoding="utf-8")
         mod = replace(self.mods[1], src=source, dest=destination, copy_install=True)
+        cfg = dict(self.window.cfg, mods_source_dir=str(source_dir), game_mods_dir=str(game_dir), install_mode="copy")
+        for key, path in (("CONFIG_PATH", root / "config.json"), ("LABELS_PATH", root / "labels.json"),
+                          ("PRESETS_PATH", root / "presets.json"), ("PROFILE_DATA_DIR", root / "profiles")):
+            self.enterContext(patch(f"mod_manager.storage.{key}", path))
+        self.enterContext(storage_policy(config=cfg))
         events = []
         with reporting(events.append):
             result = apply_mods_batch_result([mod])
@@ -347,8 +356,14 @@ class OperationActivityGuiTests(WindowTestCase):
         self.assertEqual(destination.read_text(encoding="utf-8"), "payload")
         self.assertEqual([(event.mod_names, event.mod_state) for event in events],
                          [((mod.name,), "started"), ((mod.name,), "finished")])
-        with reporting(events.append), patch("mod_manager.mods.remove_path", side_effect=OSError("Locked")):
-            with self.assertRaises(OSError):
-                deactivate_mod_result(mod)
-        self.assertEqual(events[-1].mod_state, "finished")
+        with reporting(events.append), patch(
+            "mod_manager.install_transaction._move_no_replace", side_effect=PermissionError("Locked"),
+        ):
+            removed = deactivate_mod_result(mod)
+        self.assertFalse(removed.success)
+        failure, = removed.failures
+        self.assertEqual((failure.src, failure.dest, failure.message), (source, destination, "Locked"))
+        self.assertEqual([(event.mod_names, event.mod_state) for event in events[2:]],
+                         [((mod.name,), "started"), ((mod.name,), "finished")])
+        self.assertEqual(destination.read_text(encoding="utf-8"), "payload")
         self.assertEqual(source.read_text(encoding="utf-8"), "payload")

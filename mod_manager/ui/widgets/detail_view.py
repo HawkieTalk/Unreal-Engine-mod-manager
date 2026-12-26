@@ -10,45 +10,36 @@ from PySide6 import QtCore, QtGui, QtWidgets
 from ..theme import tokens
 from .style_utils import LINK, apply_margins, clear_layout, fixed_size_policy, set_variant
 from .buttons import icon_button
+from .detail_preview_image import DetailImageLabel, DetailPreviewImage
+from .detail_thumbnail_gallery import DetailThumbnailGallery
 from .flow_layout import FlowLayout
 
 
-class DetailImageLabel(QtWidgets.QLabel):
-    def __init__(self, pixmap: QtGui.QPixmap, parent=None):
+class DetailGalleryPreview(QtWidgets.QWidget):
+    def __init__(self, image: DetailPreviewImage, parent=None):
         super().__init__(parent)
-        self._source_pixmap = pixmap
-        self._target_size: QtCore.QSize | None = None
-        self.setAlignment(QtCore.Qt.AlignHCenter | QtCore.Qt.AlignTop)
-        self.setMinimumWidth(0)
-        self.setSizePolicy(QtWidgets.QSizePolicy.Expanding, QtWidgets.QSizePolicy.Fixed)
-
-    def resizeEvent(self, event) -> None:
-        super().resizeEvent(event)
-        self.update_scaled_pixmap()
-
-    def set_source_pixmap(self, pixmap: QtGui.QPixmap) -> None:
-        self._source_pixmap = pixmap
-        self._target_size = None
-        self.update_scaled_pixmap()
-
-    def update_scaled_pixmap(self, size: QtCore.QSize | None = None) -> None:
-        if self._source_pixmap.isNull():
-            return
-        target = size or self._target_size or QtCore.QSize(self.width(), self._source_pixmap.height())
-        target = QtCore.QSize(max(1, target.width()), max(1, target.height()))
-        if target == self._target_size:
-            return
-        self._target_size = target
-        ratio = self._source_pixmap.devicePixelRatio()
-        pixel_size = self._source_pixmap.size().scaled(target * ratio, QtCore.Qt.KeepAspectRatio)
-        pixel_size = QtCore.QSize(max(1, pixel_size.width()), max(1, pixel_size.height()))
-        scaled = self._source_pixmap.scaled(
-            pixel_size,
-            QtCore.Qt.IgnoreAspectRatio,
-            QtCore.Qt.SmoothTransformation,
+        self.setSizePolicy(QtWidgets.QSizePolicy.Ignored, QtWidgets.QSizePolicy.Fixed)
+        self._layout = apply_margins(
+            QtWidgets.QBoxLayout(QtWidgets.QBoxLayout.TopToBottom, self),
+            spacing=tokens.SPACE_SM,
         )
-        self.setPixmap(scaled)
-        self.setFixedHeight(max(1, round(scaled.deviceIndependentSize().height())))
+        self.image = image
+        self._layout.addWidget(self.image, 1, QtCore.Qt.AlignTop)
+        self.setFocusProxy(self.image)
+        self.thumbnails = DetailThumbnailGallery(self)
+        self._layout.addWidget(self.thumbnails, alignment=QtCore.Qt.AlignTop)
+
+    def rescale(self, target: QtCore.QSize) -> None:
+        spacing = self._layout.spacing()
+        spare_height = target.height() - self.image.fitted_height(target)
+        columns, rows, side = self.thumbnails.fitted_grid(
+            target.width() + tokens.DETAIL_IMAGE_INSET, target.height(), spare_height, spacing,
+        )
+        self._layout.setDirection(QtWidgets.QBoxLayout.LeftToRight if side else QtWidgets.QBoxLayout.TopToBottom)
+        if side and not self.thumbnails.isHidden():
+            target.setWidth(target.width() - tokens.DETAIL_THUMBNAIL_WIDTH - spacing)
+        self.image.update_scaled_pixmap(target)
+        self.thumbnails.set_grid(columns, rows, side)
 
 
 def detail_name_label(text: str, parent=None) -> QtWidgets.QLabel:
@@ -164,8 +155,12 @@ class DetailPanel(QtWidgets.QScrollArea):
         self.layout.addWidget(widget)
         return widget
 
-    def add_heading(self, title: str, on_close: Callable | None = None, on_edit: Callable | None = None) -> None:
+    def add_heading(
+        self, title: str, on_close: Callable | None = None, on_edit: Callable | None = None,
+        on_settings: Callable | None = None,
+    ) -> None:
         label = QtWidgets.QLabel(title)
+        label.setTextFormat(QtCore.Qt.TextFormat.PlainText)
         label.setWordWrap(True)
         label.setMinimumWidth(0)
         policy = label.sizePolicy()
@@ -176,15 +171,17 @@ class DetailPanel(QtWidgets.QScrollArea):
         font.setPointSize(font.pointSize() + tokens.DETAIL_TITLE_FONT_STEP)
         font.setBold(True)
         label.setFont(font)
+        actions = []
         if on_edit is not None:
-            buttons = [label, icon_button("edit", t("rename_mod_help"), on_edit)]
-            if on_close is not None:
-                buttons.append(icon_button("remove", t("hide_details"), on_close))
-            self.add_row(*buttons)
-        elif on_close is None:
-            self.add_widget(label)
+            actions.append(icon_button("edit", t("rename_mod_help"), on_edit))
+        if on_settings is not None:
+            actions.append(icon_button("settings", t("mod_settings_help"), on_settings, accessible_name=t("mod_settings")))
+        if on_close is not None:
+            actions.append(icon_button("remove", t("hide_details"), on_close))
+        if actions:
+            self.add_row(label, *actions)
         else:
-            self.add_row(label, icon_button("remove", t('hide_details'), on_close))
+            self.add_widget(label)
 
     def add_actions(self, buttons: list[QtWidgets.QPushButton]) -> None:
         self.add_flow_row(buttons)
@@ -249,16 +246,18 @@ class DetailPanel(QtWidgets.QScrollArea):
         margins = self.layout.contentsMargins()
         occupied_height = margins.top() + margins.bottom()
         content_count = 0
+        container = image.parentWidget() if image is not None else None
+        preview = container if isinstance(container, DetailGalleryPreview) else image
         for index in range(self.layout.count()):
             item = self.layout.itemAt(index)
             if item.spacerItem() is not None or item.isEmpty():
                 continue
             content_count += 1
-            if isinstance(item.widget(), DetailImageLabel):
+            if isinstance(item.widget(), (DetailImageLabel, DetailGalleryPreview)):
                 continue
             height = item.heightForWidth(width) if item.hasHeightForWidth() else item.sizeHint().height()
             occupied_height += max(item.minimumSize().height(), height)
-        if image is None or self.layout.indexOf(image) < 0:
+        if preview is None or self.layout.indexOf(preview) < 0:
             content_count += 1
         occupied_height += max(0, content_count - 1) * self.layout.spacing()
         return QtCore.QSize(
@@ -267,8 +266,12 @@ class DetailPanel(QtWidgets.QScrollArea):
         )
 
     def rescale_images(self) -> None:
-        for image in self.frame.findChildren(DetailImageLabel):
-            image.update_scaled_pixmap(self.image_target_size(image))
+        for index in range(self.layout.count()):
+            widget = self.layout.itemAt(index).widget()
+            if isinstance(widget, DetailGalleryPreview):
+                widget.rescale(self.image_target_size(widget.image))
+            elif isinstance(widget, DetailImageLabel):
+                widget.update_scaled_pixmap(self.image_target_size(widget))
 
     def dates_fit_on_one_row(self, first: str, second: str, available_width: int | None = None) -> bool:
         if available_width is None:

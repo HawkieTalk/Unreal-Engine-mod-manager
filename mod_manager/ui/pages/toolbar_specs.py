@@ -16,6 +16,7 @@ MODS_TOOLBAR_SECTIONS = (
 MODS_ACTION_SECTIONS = (
     ("manage", t("mods"), (
         ("rename_mod", "edit", t("rename_mod_help")),
+        ("mod_settings", "settings", t("mod_settings_help")),
         ("delete_mods", "delete", t("trash_delete_mods")),
     )),
     ("state", t('install_action'), (
@@ -24,13 +25,14 @@ MODS_ACTION_SECTIONS = (
     )),
     ("preview", t('preview'), (
         ("set_image", "image", t('set_preview_image_for_selected_mods_from_the_clipboard_or_a_file_confirm')),
+        ("add_images", "add", t("add_mod_images_help")),
     )),
     ("page", t('page'), ()),
 )
 
 PRESETS_TOOLBAR_SECTIONS = (
     ("preset", t('presets'), (
-        ("save", "save", t('save_the_installed_mods_as_a_preset')),
+        ("save", "save", t('create_preset')),
         ("toggle", "toggle", t('toggle_selected_presets')),
         ("delete", "delete", t('delete_selected_presets')),
     )),
@@ -60,7 +62,7 @@ SETTINGS_TOOLBAR_SECTIONS = (
     )),
 )
 
-SELECTION_ACTIONS = ("install_selected", "uninstall_selected", "set_image", "delete_mods", "rename_mod")
+SELECTION_ACTIONS = ("install_selected", "uninstall_selected", "set_image", "add_images", "delete_mods", "rename_mod", "mod_settings")
 
 
 def section_keys(specs) -> tuple[str, ...]:

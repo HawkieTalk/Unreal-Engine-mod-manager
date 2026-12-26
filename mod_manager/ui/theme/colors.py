@@ -10,6 +10,9 @@ FALLBACK_TEXT = "#111827"
 STATE_OK = "#16a34a"
 STATE_BAD = "#dc2626"
 LABEL_CHIP_SHADE = "#000000"
+PANEL_COVER_BACKGROUND = "#000000"
+PANEL_COVER_ALPHA = 168
+PANEL_COVER_FOREGROUND = "#ffffff"
 
 DARK_THRESHOLD = 0.45
 READABLE_THRESHOLD = 0.58
@@ -137,6 +140,10 @@ def rgb_to_hex(red: int, green: int, blue: int) -> str:
     return "#%02x%02x%02x" % clamped
 
 
+def window_background_alpha(transparency: int) -> int:
+    return max(1, round(255 * (100 - transparency) / 100))
+
+
 def rgba_css(value: str, alpha: int) -> str:
     red, green, blue = hex_to_rgb(value)
     return f"rgba({red}, {green}, {blue}, {int(alpha)})"
@@ -189,6 +196,9 @@ def button_surface(palette, variant, enabled, checked, hovered, pressed, focused
     if variant == "primary":
         background = palette.accent_border if hovered else palette.accent
         border, foreground = palette.accent, palette.accent_text
+    if variant == "danger" and hovered:
+        background = blend(palette.state_bad, palette.panel, 0.22)
+        border = palette.state_bad
     if focused:
         border = palette.accent
     if not enabled:

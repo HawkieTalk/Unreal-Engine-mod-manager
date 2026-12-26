@@ -481,7 +481,7 @@ class GuiTests(unittest.TestCase):
             self.assertEqual(len(buttons), 1)
             buttons[0].click()
 
-        toggle.assert_called_once_with([1])
+        toggle.assert_called_once_with([1], "uninstall")
 
     def test_single_mod_detail_shows_created_date_with_last_managed(self):
         self.window.current_mod_records["combat.pak"]["created_date"] = "2026-01-01 09:00:00"
@@ -546,8 +546,8 @@ class GuiTests(unittest.TestCase):
         ) as refresh_mods, patch.object(self.window, "refresh_presets") as refresh_presets:
             self.window._install_page()
 
-        apply_mods.assert_called_once_with(self.window.cfg, 2, ("combat",), ("pak",), "default", False, True,
-                                          state_filter="all", targets=(self.mods[1],))
+        apply_mods.assert_called_once_with(self.window.cfg, 2, ("combat",), ("pak",), "default", False,
+                                          state_filter="all", targets=(self.mods[1],), decisions={})
         self.assertEqual(self.window.context.status_text, "Installed 2/3 on page 2. Errors: 1.")
         refresh_mods.assert_called_once_with()
         refresh_presets.assert_called_once_with()
@@ -558,7 +558,7 @@ class GuiTests(unittest.TestCase):
         ) as refresh_mods, patch.object(self.window, "refresh_presets"):
             self.window._toggle_selected_mods()
 
-        toggle_mods.assert_called_once_with(self.mods, overwrite=True)
+        toggle_mods.assert_called_once_with(self.mods, action="toggle", decisions={})
         refresh_mods.assert_called_once_with(["combat.pak", "ui.pak"])
         self.assertEqual(self.window.context.status_text, "Nothing to change.")
 
@@ -904,7 +904,7 @@ class GuiTests(unittest.TestCase):
 
         toggle.assert_called_once()
         self.assertEqual([name for name, _members in toggle.call_args.args[0].definitions], ["core", "ui"])
-        self.assertTrue(toggle.call_args.args[1])
+        self.assertEqual(toggle.call_args.kwargs["decisions"], {})
         self.assertEqual(self.window.context.status_text, "Nothing to change.")
         self.assertEqual(self.window.workspace.current_page, "presets")
 
@@ -929,17 +929,29 @@ class GuiTests(unittest.TestCase):
 
         toggle.assert_called_once()
         self.assertEqual([name for name, _members in toggle.call_args.args[0].definitions], ["ui"])
-        self.assertTrue(toggle.call_args.args[1])
+        self.assertEqual(toggle.call_args.kwargs["decisions"], {})
         self.assertEqual(self.window.context.status_text, "Nothing to change.")
         self.assertEqual(self.window.workspace.current_page, "presets")
 
     def test_preset_save_and_delete_keep_dialog_open(self):
         self.window._run_action = self.run_action_inline
         self.window._open_presets_page()
-        self.window.preset_name.setText("new")
+        self.window.filters.add("search", "combat")
+        snapshot = self.window.library.snapshot
+        self.assertEqual([mod.name for mod in snapshot.items], ["combat.pak", "ui.pak"])
+        from mod_manager import mods as shared_mods
 
-        with patch("mod_manager.ui.app.save_preset_from_installed", return_value=(True, "Saved")):
-            self.window._save_preset()
+        with patch("mod_manager.ui.app.mods_view", wraps=shared_mods.mods_view):
+            self.window._render_mods()
+        self.assertEqual([mod.name for mod in self.window.current_mods_shown], ["combat.pak"])
+        with patch("mod_manager.ui.app.prompts.choose_preset_creation", return_value=("new", ("ui.pak",))) as choose, patch(
+            "mod_manager.ui.app.save_preset", return_value=(True, "Saved")
+        ) as save:
+            self.window.presets_toolbar.button("save").click()
+
+        choose.assert_called_once_with(self.window, snapshot)
+        save.assert_called_once_with("new", ("ui.pak",))
+        self.assertEqual(self.window.presets_toolbar.button("save").toolTip(), "Create preset")
 
         self.assertTrue(self.window.workspace.current_page == "presets")
 
@@ -951,6 +963,14 @@ class GuiTests(unittest.TestCase):
         delete_presets.assert_called_once_with(["core"])
         self.assertTrue(self.window.workspace.current_page == "presets")
         self.window._navigate("library")
+
+    def test_cancelled_preset_creation_does_not_enqueue(self):
+        self.window._open_presets_page()
+        with patch("mod_manager.ui.app.prompts.choose_preset_creation", return_value=None), patch.object(
+            self.window, "_run_action"
+        ) as run_action:
+            self.window.presets_toolbar.button("save").click()
+        run_action.assert_not_called()
 
     def test_refresh_presets_suspends_table_updates_and_preserves_selection(self):
         selection = self.window.presets_table.selectionModel()
@@ -1040,7 +1060,7 @@ class GuiTests(unittest.TestCase):
 
         picker.assert_not_called()
         tasks = import_batch.call_args.args[1]
-        self.assertIn(("image", _FAKE_DROP / "new.pak.png", "new.pak", False), tasks)
+        self.assertIn(("new_mod_image", _FAKE_DROP / "new.pak.png", "new.pak", False), tasks)
         self.assertIn(("mod", _FAKE_DROP / "new.pak", "", False), tasks)
 
     def test_drop_position_maps_to_mod_name_in_tile_view(self):

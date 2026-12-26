@@ -13,7 +13,6 @@ from ...link_recovery import (
     retry_copy_installations, retry_outcomes, save_copy_profile, validate_recovery_profile,
 )
 from ...models import OperationItem, OperationResult
-from ...mods import existing_targets
 from ...storage import active_game_profile
 from ...storage_policy import storage_policy
 from pathlib import Path
@@ -118,9 +117,8 @@ class ErrorHistoryController(QtCore.QObject):
             validate_recovery_profile(self.window.cfg, original)
             if not prompts.ask_yes_no(self.window, COPY_RECOVERY_TITLE, COPY_RECOVERY_QUESTION, default_no=True):
                 return
-            retry_mods = copy_retry_mods(result)
-            overwrite = bool(existing_targets(retry_mods))
-            if not self.window._confirm_overwrite(retry_mods):
+            decisions = self.window._choose_install_conflicts(copy_retry_mods(result))
+            if decisions is None:
                 return
             validate_recovery_profile(self.window.cfg, original)
             retry_ready = True
@@ -142,7 +140,7 @@ class ErrorHistoryController(QtCore.QObject):
                 save_error.append(str(error))
                 return result
             with storage_policy(config=cfg):
-                return retry_copy_installations(cfg, result, overwrite, preset_names)
+                return retry_copy_installations(cfg, result, preset_names=preset_names, decisions=decisions)
 
         def completed(recovered):
             try:
@@ -150,8 +148,7 @@ class ErrorHistoryController(QtCore.QObject):
                     prompts.show_error(self.window, COPY_RECOVERY_TITLE, save_error[0])
                     self.window._set_status(t("copy_retry_cancelled_value0", value0=save_error[0]))
                     return
-                self.window.cfg = self.window.context.replace_config(cfg)
-                self.window.tile_delegate.cfg = cfg
+                self.window._replace_config(cfg)
                 self.window.library.invalidate()
                 self.window.refresh_mods()
                 if isinstance(value, tuple):

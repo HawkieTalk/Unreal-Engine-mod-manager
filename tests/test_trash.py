@@ -7,12 +7,15 @@ from unittest.mock import patch
 
 from tests.cli_support import CliEnvironment
 from mod_manager import storage
+from mod_manager.artwork import ARTWORK_SUFFIX, read_artwork
 from mod_manager.import_registry import directory_mods, register_directory_mod
 from mod_manager.labels import LabelDefinition, LabelState
-from mod_manager.mods import discover_mods
+from mod_manager.mods import append_mod_image, discover_mods, import_mod_image, mod_image_path, mod_image_paths
+from mod_manager.mods import change_mods
+from mod_manager.renames import rename_mod
 from mod_manager.storage_policy import storage_policy
 from mod_manager.trash import (
-    TRASH_DIRECTORY, delete_entry, list_entries, purge_entries, restore_entry, trash_mod,
+    TRASH_DIRECTORY, delete_entry, list_entries, preview_path, purge_entries, restore_entry, trash_mod,
 )
 
 
@@ -40,8 +43,8 @@ class TrashTests(CliEnvironment, unittest.TestCase):
         art = self.source / "images" / "sample.pak.png"
         art.parent.mkdir()
         art.write_bytes(b"synthetic-artwork")
-        (self.game / "sample.pak").write_bytes(b"sample.pak")
         with storage_policy(config=self.cfg):
+            self.assertEqual(change_mods(self.mods(), "install").errors, 0)
             storage.save_label_state(LabelState({"Test": LabelDefinition()}, {"sample.pak": ["Test"]}))
             storage.update_favorites(self.cfg, ["sample.pak"], True)
             storage.save_presets({"core": ["sample.pak"]})
@@ -62,6 +65,44 @@ class TrashTests(CliEnvironment, unittest.TestCase):
             self.assertEqual(storage.load_favorites(self.cfg), {"sample.pak"})
             self.assertEqual(storage.load_presets()["core"], ["sample.pak"])
             self.assertEqual(list_entries(self.cfg), [])
+
+    def test_private_preview_survives_rename_trash_and_restore_under_a_new_name(self):
+        self.add_mods("sample.pak")
+        ok, message = import_mod_image(self.cfg, "sample.pak", b"private preview")
+        self.assertTrue(ok, message)
+        renamed = rename_mod(self.cfg, self.mods()[0], "renamed.pak").new_name
+        art = mod_image_path(self.cfg, renamed)
+        self.assertEqual(art.name, renamed + ARTWORK_SUFFIX)
+        self.assertEqual(read_artwork(art), b"private preview")
+        trash_mod(self.cfg, self.mods()[0], self.now)
+        self.assertFalse(art.exists())
+        entry, = list_entries(self.cfg)
+        self.assertEqual(read_artwork(preview_path(entry, self.cfg)), b"private preview")
+        restore_entry(self.cfg, entry, "restored.pak")
+        restored = mod_image_path(self.cfg, "restored.pak")
+        self.assertEqual(restored.name, "restored.pak" + ARTWORK_SUFFIX)
+        self.assertEqual(read_artwork(restored), b"private preview")
+
+    def test_gallery_survives_rename_trash_and_restore_in_order(self):
+        self.add_mods("sample.pak")
+        images = [b"first image", b"second image", b"third image"]
+        for data in images:
+            ok, message = append_mod_image(self.cfg, "sample.pak", data)
+            self.assertTrue(ok, message)
+        old_paths = mod_image_paths(self.cfg, "sample.pak")
+        renamed = rename_mod(self.cfg, self.mods()[0], "renamed.pak").new_name
+        self.assertEqual(renamed, "renamed.pak")
+        self.assertTrue(all(not path.exists() for path in old_paths))
+        new_paths = mod_image_paths(self.cfg, renamed)
+        self.assertEqual([read_artwork(path) for path in new_paths], images)
+
+        trash_mod(self.cfg, self.mods()[0], self.now)
+        self.assertTrue(all(not path.exists() for path in new_paths))
+        entry, = list_entries(self.cfg)
+        self.assertEqual(read_artwork(preview_path(entry, self.cfg)), images[0])
+        restore_entry(self.cfg, entry, "restored.pak")
+        restored = mod_image_paths(self.cfg, "restored.pak")
+        self.assertEqual([read_artwork(path) for path in restored], images)
 
     def test_group_move_failure_rolls_back_every_member(self):
         self.cfg["mod_group_extensions"] = ".pak,.utoc"
@@ -129,13 +170,21 @@ class TrashTests(CliEnvironment, unittest.TestCase):
 
     def test_uninstall_failure_keeps_the_source_out_of_trash(self):
         self.add_mods("sample.pak")
-        (self.game / "sample.pak").write_bytes(b"installed")
-        with patch("mod_manager.mods.remove_path", return_value=(False, "synthetic locked destination")):
+        with storage_policy(config=self.cfg):
+            self.assertEqual(change_mods(self.mods(), "install").errors, 0)
+        with patch("mod_manager.install_transaction._move_no_replace", side_effect=PermissionError("synthetic locked destination")):
             with self.assertRaises(OSError):
                 trash_mod(self.cfg, self.mods()[0], self.now)
         self.assertTrue((self.source / "sample.pak").is_file())
         self.assertTrue((self.game / "sample.pak").is_file())
         self.assertEqual(list_entries(self.cfg), [])
+
+    def test_trashing_mod_keeps_an_unverified_game_file_even_when_the_name_matches(self):
+        self.add_mods("sample.pak")
+        (self.game / "sample.pak").write_bytes(b"external")
+        trash_mod(self.cfg, self.mods()[0], self.now)
+        self.assertEqual((self.game / "sample.pak").read_bytes(), b"external")
+        self.assertFalse((self.source / "sample.pak").exists())
 
     def test_restore_metadata_failure_returns_files_to_trash(self):
         self.add_mods("sample.pak")

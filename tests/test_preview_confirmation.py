@@ -6,6 +6,7 @@ from pathlib import Path
 
 from PySide6 import QtCore, QtGui, QtTest, QtWidgets
 
+from mod_manager.artwork import ARTWORK_SUFFIX, write_artwork
 from mod_manager.ui.dialogs.preview_confirmation import PreviewConfirmationDialog
 from mod_manager.ui.theme import tokens
 from tests.qt_support import dispose, qt_app
@@ -31,12 +32,17 @@ class PreviewConfirmationTests(unittest.TestCase):
         return dialog
 
     def test_thumbnail_shows_proposed_image_without_distorting_it(self):
-        dialog = self.dialog()
-        image = dialog.content.preview.pixmap().toImage()
-        self.assertFalse(image.isNull())
-        self.assertEqual(image.width(), image.height() * 2)
-        self.assertLessEqual(image.width(), tokens.PREVIEW_CONFIRM_IMAGE_SIZE)
-        self.assertEqual(image.pixelColor(10, 10), QtGui.QColor("red"))
+        original = self.path
+        private = original.with_suffix(ARTWORK_SUFFIX)
+        write_artwork(private, original.read_bytes())
+        for self.path in (original, private):
+            with self.subTest(path=self.path):
+                dialog = self.dialog()
+                image = dialog.content.preview.pixmap().toImage()
+                self.assertFalse(image.isNull())
+                self.assertEqual(image.width(), image.height() * 2)
+                self.assertLessEqual(image.width(), tokens.PREVIEW_CONFIRM_IMAGE_SIZE)
+                self.assertEqual(image.pixelColor(10, 10), QtGui.QColor("red"))
 
     def test_batch_message_describes_count_and_replacement(self):
         dialog = self.dialog(count=12)

@@ -9,6 +9,8 @@ from typing import List, Tuple
 
 from .platform_utils import is_junction, is_windows, supports_links
 from .windows_links import create_junction
+from .windows_link_batch import mklink_batch as _windows_mklink_batch
+from .windows_link_batch import supports_batch_link_path
 
 TARGET_EXISTS = t('target_already_exists')
 SOURCE_MISSING = t('source_not_found')
@@ -17,24 +19,35 @@ UNSUPPORTED_LINK_MESSAGE = (
     t('the_destination_file_system_does_not_support_links_select_copy_as_the_ga')
 )
 
+def _validate_link_path(
+    src: Path, dest: Path, support: dict[Path, bool | None],
+) -> str | None:
+    if os.path.lexists(dest):
+        return TARGET_EXISTS.format(dest)
+    if not src.exists():
+        return SOURCE_MISSING.format(src)
+    if dest.parent not in support:
+        support[dest.parent] = supports_links(dest.parent)
+    if support[dest.parent] is False:
+        return UNSUPPORTED_LINK_MESSAGE
+    return None
+
+
+def _create_link(src: Path, dest: Path, is_dir: bool) -> None:
+    if is_windows() and is_dir:
+        create_junction(src, dest)
+    else:
+        os.symlink(os.path.abspath(src), dest, target_is_directory=is_dir)
+
+
 def _link_path(
     src: Path, dest: Path, is_dir: bool | None, support: dict[Path, bool | None],
 ) -> Tuple[bool, str]:
     try:
-        if os.path.lexists(dest):
-            return False, TARGET_EXISTS.format(dest)
-        if not src.exists():
-            return False, SOURCE_MISSING.format(src)
-        if dest.parent not in support:
-            support[dest.parent] = supports_links(dest.parent)
-        if support[dest.parent] is False:
-            return False, UNSUPPORTED_LINK_MESSAGE
-        if is_dir is None:
-            is_dir = src.is_dir()
-        if is_windows() and is_dir:
-            create_junction(src, dest)
-        else:
-            os.symlink(os.path.abspath(src), dest, target_is_directory=is_dir)
+        error = _validate_link_path(src, dest, support)
+        if error:
+            return False, error
+        _create_link(src, dest, src.is_dir() if is_dir is None else is_dir)
         return True, "OK"
     except Exception as error:
         return False, str(error)
@@ -46,7 +59,25 @@ def mklink(src: Path, dest: Path) -> Tuple[bool, str]:
 
 def mklink_batch(items: List[Tuple[Path, Path, bool]]) -> List[Tuple[bool, str]]:
     support: dict[Path, bool | None] = {}
-    return [_link_path(src, dest, is_dir, support) for src, dest, is_dir in items]
+    results: list[Tuple[bool, str] | None] = [None] * len(items)
+    batch_indexes = []
+    for index, (src, dest, is_dir) in enumerate(items):
+        try:
+            error = _validate_link_path(src, dest, support)
+            if error:
+                results[index] = (False, error)
+            elif is_windows() and support[dest.parent] is True and supports_batch_link_path(src) and supports_batch_link_path(dest):
+                batch_indexes.append(index)
+            else:
+                _create_link(src, dest, is_dir)
+                results[index] = (True, "OK")
+        except Exception as error:
+            results[index] = (False, str(error))
+    if batch_indexes:
+        batch_results = _windows_mklink_batch([items[index] for index in batch_indexes])
+        for index, result in zip(batch_indexes, batch_results):
+            results[index] = result
+    return [result for result in results if result is not None]
 
 
 def unlink_path(path: Path) -> Tuple[bool, str]:

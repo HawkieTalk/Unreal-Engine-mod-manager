@@ -7,20 +7,10 @@ from pathlib import Path
 from unittest.mock import patch
 
 from mod_manager import menus, settings_schema
-from mod_manager.models import ModItem
+from mod_manager.cli_menu_io import choose_conflicts
+from mod_manager.install_conflicts import InstallConflict
 
 _ROOT = Path(tempfile.gettempdir())
-
-
-def _mod(name: str, copy_install: bool = False, dest: Path | None = None) -> ModItem:
-    return ModItem(
-        name=name,
-        src=_ROOT / "source" / name,
-        dest=dest or _ROOT / "game" / name,
-        is_dir=False,
-        installed=False,
-        copy_install=copy_install,
-    )
 
 
 class GameProfilePromptTests(unittest.TestCase):
@@ -77,41 +67,39 @@ class GameProfilePromptTests(unittest.TestCase):
 
 
 class ConfirmOverwriteTests(unittest.TestCase):
-    def setUp(self) -> None:
-        self.tmp = tempfile.TemporaryDirectory()
-        self.taken = Path(self.tmp.name) / "weapon.pak"
-        self.taken.touch()
+    def setUp(self):
+        self.source = _ROOT / "source" / "weapon.pak"
+        self.destination = _ROOT / "game" / "weapon.pak"
 
-    def tearDown(self) -> None:
-        self.tmp.cleanup()
+    def conflict(self, replaceable=True):
+        incoming = (1, 1, "file", 12, 1_000_000_000, 0)
+        existing = (1, 2, "file", 34, 2_000_000_000, 0)
+        return InstallConflict(
+            "weapon.pak", self.source, self.destination, replaceable,
+            12, 34, 1_000_000_000, 2_000_000_000, (incoming, ()), (existing, (), ()), (),
+        )
 
-    def _confirm(self, mods, answer: str):
-        out = io.StringIO()
-        with patch("mod_manager.cli_menu_io.prompt", return_value=answer), patch("sys.stdout", out):
-            return menus._confirm_overwrite(mods), out.getvalue()
+    def test_replace_choice_returns_a_decision_and_prints_comparison_metadata(self):
+        conflict = self.conflict()
+        with patch("mod_manager.cli_menu_io.prompt", return_value="r"), patch("sys.stdout", new_callable=io.StringIO) as out:
+            decisions = choose_conflicts((conflict,))
 
-    def test_nothing_to_replace_needs_no_question(self):
-        result, output = self._confirm([_mod("free.pak", copy_install=True)], "n")
+        self.assertEqual(decisions, {conflict: "replace"})
+        self.assertIn("Incoming: File, 12 bytes", out.getvalue())
+        self.assertIn("Existing: File, 34 bytes", out.getvalue())
+        self.assertIn("1970-01-01", out.getvalue())
 
-        self.assertIs(result, False)
-        self.assertEqual(output, "")
+    def test_protected_path_offers_skip_or_cancel_but_not_replace(self):
+        conflict = self.conflict(replaceable=False)
+        with patch("mod_manager.cli_menu_io.prompt", side_effect=["r", "s"]) as prompt:
+            decisions = choose_conflicts((conflict,))
 
-    def test_declining_cancels_the_operation(self):
-        result, output = self._confirm([_mod("weapon.pak", copy_install=True, dest=self.taken)], "n")
+        self.assertEqual(decisions, {conflict: "skip"})
+        self.assertEqual(prompt.call_count, 2)
 
-        self.assertIsNone(result)
-        self.assertIn("weapon.pak", output)
-
-    def test_accepting_allows_the_replacement(self):
-        result, _output = self._confirm([_mod("weapon.pak", copy_install=True, dest=self.taken)], "y")
-
-        self.assertIs(result, True)
-
-    def test_a_link_profile_is_never_asked(self):
-        result, output = self._confirm([_mod("weapon.pak", dest=self.taken)], "n")
-
-        self.assertIs(result, False)
-        self.assertEqual(output, "")
+    def test_cancel_stops_the_remaining_conflicts(self):
+        with patch("mod_manager.cli_menu_io.prompt", return_value="c"):
+            self.assertIsNone(choose_conflicts((self.conflict(), self.conflict())))
 
 
 if __name__ == "__main__":

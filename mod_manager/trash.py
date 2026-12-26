@@ -10,13 +10,18 @@ from math import ceil
 
 from . import storage
 from .archive_backend import safe_relative_path
+from .custom_mod_settings import (
+    CUSTOM_INSTALL_KEY, mod_settings_identity, owned_install_files, remap_custom_import, validate_custom_destination,
+)
 from .i18n import t
+from .install_manifest import DEPLOYMENT_KEY
 from .import_registry import directory_mods, register_directory_mod, unregister_directory_mod
 from .imports import _remove_import_path
 from .labels import LabelDefinition
+from .mod_artwork import GALLERY_DIRECTORY, IMAGES_DIRECTORY, MOD_PREVIEW_EXTENSIONS, gallery_directory, gallery_images
 from .models import ModItem, OperationItem, OperationResult
 from .mod_modes import TRASH_DIRECTORY, internal_mod_icon
-from .mods import IMAGE_EXTENSIONS, deactivate_mod_result
+from .mods import deactivate_mod_result
 from .progress import mod_activity
 from .platform_utils import hide_directory
 from .storage_policy import storage_policy
@@ -31,10 +36,15 @@ def remaining_days(entry: TrashEntry, now: datetime | None = None) -> int:
 
 def preview_path(entry: TrashEntry, cfg: dict | None = None) -> Path | None:
     for member in entry.data["files"]:
-        if Path(member["original"]).parent == Path("images"):
+        parent = Path(member["original"]).parent
+        if parent == IMAGES_DIRECTORY:
             path = _stored(entry.path, member["stored"])
             if path.is_file():
                 return path
+        elif parent == GALLERY_DIRECTORY:
+            images = gallery_images(_stored(entry.path, member["stored"]))
+            if images:
+                return images[0]
     if not entry.data["files"]:
         return None
     rule = entry.data.get("mod_icon_path")
@@ -44,7 +54,7 @@ def preview_path(entry: TrashEntry, cfg: dict | None = None) -> Path | None:
         except ValueError:
             rule = ""
     for member in entry.data["files"]:
-        if Path(member["original"]).parent == Path("images"):
+        if Path(member["original"]).parent in (IMAGES_DIRECTORY, GALLERY_DIRECTORY):
             continue
         path = internal_mod_icon({"mod_icon_path": rule or ""}, _stored(entry.path, member["stored"]))
         if path is not None:
@@ -113,6 +123,8 @@ def _entry_path(root: Path, identifier: str) -> Path:
 
 def _original(root: Path, relative: str) -> Path:
     relative = safe_relative_path(relative)
+    if relative.parent == GALLERY_DIRECTORY:
+        return gallery_directory(root, relative.name)
     path = root / relative
     if (relative.parts[0].casefold() == TRASH_DIRECTORY
             or not path.parent.resolve().is_relative_to(root.resolve())):
@@ -186,11 +198,17 @@ def _capture(cfg: dict, mod: ModItem, now: datetime) -> dict:
     state = storage.load_label_state()
     records = storage.load_mod_records()
     assignments = state.assignments.get(mod.name, [])
+    identity = mod.custom_install_key or mod_settings_identity(cfg, mod.src)
+    record = deepcopy(records.get(mod.name))
+    if record is not None:
+        entries = record.pop(CUSTOM_INSTALL_KEY, None)
+        if isinstance(entries, dict) and identity in entries:
+            record[CUSTOM_INSTALL_KEY] = {identity: entries[identity]}
     return {
         "version": 1, "name": mod.name, "profile_id": str(cfg.get("active_game_profile_id") or ""),
         "profile_name": (storage.active_game_profile(cfg) or {}).get("name", t("default")),
         "deleted_at": now.isoformat(), "expires_at": (now + timedelta(days=RETENTION_DAYS)).isoformat(),
-        "state": "preparing", "record": records.get(mod.name),
+        "state": "preparing", "record": record, "custom_install_key": identity,
         "mod_icon_path": cfg.get("mod_icon_path", ""),
         "definitions": {name: definition.to_record()
                         for name, definition in state.definitions.items() if name in assignments},
@@ -204,7 +222,12 @@ def _capture(cfg: dict, mod: ModItem, now: datetime) -> dict:
 def _remove_metadata(cfg: dict, data: dict) -> None:
     name = data["name"]
     records = storage.load_mod_records()
-    records.pop(name, None)
+    record = records.pop(name, {})
+    entries = record.get(CUSTOM_INSTALL_KEY)
+    if isinstance(entries, dict) and "custom_install_key" in data:
+        entries.pop(data["custom_install_key"], None)
+        if entries:
+            records[name] = {CUSTOM_INSTALL_KEY: entries}
     storage.save_mod_records(records)
     storage.update_favorites(cfg, [name], False)
     presets = storage.load_presets()
@@ -238,7 +261,21 @@ def _restore_metadata(cfg: dict, data: dict, name: str) -> None:
     existing_definitions = storage.load_label_definitions()
     if data.get("record") is not None:
         records = storage.load_mod_records()
-        records[name] = {**data["record"], "state": "uninstalled"}
+        record = {**data["record"], "state": "uninstalled"}
+        entries = dict(records.get(name, {}).get(CUSTOM_INSTALL_KEY, {}))
+        restored = {move["stored"]: Path(move["original"]).name for move in data.get("restore_moves", [])}
+        names = {Path(member["original"]).name: restored[member["stored"]] for member in data["files"]
+                 if member["stored"] in restored and Path(member["original"]).parent == Path(".")}
+        for identity, settings in record.get(CUSTOM_INSTALL_KEY, {}).items():
+            settings = deepcopy(settings)
+            remap_custom_import(settings, names)
+            if data["state"] == "restoring":
+                settings.pop("copies", None)
+                settings.pop(DEPLOYMENT_KEY, None)
+            entries[Path(identity).with_name(name).as_posix()] = settings
+        if entries:
+            record[CUSTOM_INSTALL_KEY] = entries
+        records[name] = record
         storage.save_mod_records(records)
     state = storage.load_label_state()
     for label, definition in data.get("definitions", {}).items():
@@ -259,9 +296,17 @@ def _restore_metadata(cfg: dict, data: dict, name: str) -> None:
 def trash_mod(cfg: dict, mod: ModItem, now: datetime | None = None) -> None:
     root = Path(cfg["mods_source_dir"]).expanduser().absolute()
     now = now or utc_now()
-    destinations = mod.install_files if str(cfg.get("game_mods_dir") or "").strip() else ()
+    if mod.custom_settings.mode == "custom":
+        validate_custom_destination(mod)
+        destinations = owned_install_files(mod)
+        game = mod.dest.parent.resolve()
+    else:
+        folder = str(cfg.get("game_mods_dir") or "").strip()
+        game = Path(folder).expanduser().resolve()
+        if folder and (game.is_relative_to(root.resolve()) or root.resolve().is_relative_to(game)):
+            raise ValueError(t("trash_destination_invalid"))
+        destinations = owned_install_files(mod) if folder else ()
     if destinations:
-        game = Path(cfg["game_mods_dir"]).expanduser().absolute().resolve()
         for member in destinations:
             parent = member.dest.absolute().parent.resolve()
             if (not parent.is_relative_to(game) or parent.is_relative_to(root.resolve())
@@ -270,8 +315,11 @@ def trash_mod(cfg: dict, mod: ModItem, now: datetime | None = None) -> None:
     with storage_policy(config=cfg):
         data = _capture(cfg, mod, now)
         paths = list(dict.fromkeys(member.src.absolute() for member in mod.install_files))
-        paths.extend(root / "images" / (mod.name + extension) for extension in IMAGE_EXTENSIONS
-                     if _exists(root / "images" / (mod.name + extension)))
+        legacy = (root / IMAGES_DIRECTORY / (mod.name + extension) for extension in MOD_PREVIEW_EXTENSIONS)
+        paths.extend(path for path in legacy if _exists(path))
+        gallery = root / GALLERY_DIRECTORY / mod.name
+        if _exists(gallery):
+            paths.append(gallery_directory(root, mod.name))
         for index, path in enumerate(paths):
             relative = path.relative_to(root).as_posix()
             _original(root, relative)
@@ -344,7 +392,9 @@ def _restore_targets(entry: TrashEntry, name: str) -> list[tuple[Path, Path]]:
     for member in entry.data["files"]:
         original = Path(member["original"])
         if name != entry.name:
-            if original.parent == Path("images"):
+            if original.parent == GALLERY_DIRECTORY:
+                original = original.with_name(name)
+            elif original.parent == IMAGES_DIRECTORY:
                 original = original.with_name(name + original.name[len(entry.name):])
             elif len(entry.data["files"]) > 1 and original.name != entry.name:
                 original = original.with_name(Path(name).stem + original.suffix)
@@ -394,7 +444,10 @@ def restore_entry(cfg: dict, entry: TrashEntry, name: str | None = None) -> None
             _restore_metadata(pinned, data, name)
         except Exception:
             try:
-                _remove_metadata(pinned, {**data, "name": name})
+                key = data.get("custom_install_key")
+                if key:
+                    key = Path(key).with_name(name).as_posix()
+                _remove_metadata(pinned, {**data, "name": name, "custom_install_key": key})
             finally:
                 _rollback_restore(entry.path, data)
             raise

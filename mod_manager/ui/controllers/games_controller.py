@@ -125,8 +125,7 @@ class GamesController(QtCore.QObject):
             return cfg
 
         def done(result):
-            self.window.cfg = self.window.context.replace_config(result)
-            self.window.tile_delegate.cfg = result
+            self.window._replace_config(result)
             self.refresh_lists()
             self.window._show_start_page()
             self.window.refresh_all()

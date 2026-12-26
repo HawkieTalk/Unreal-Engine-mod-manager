@@ -128,6 +128,134 @@ class ArchiveImportTests(unittest.TestCase):
         archive = self.prepare(self.archive({"a.pak": b"p", "a.ucas": b"c", "readme.TXT": b"t", "readme.md": b"m"}), mod_extensions="", import_ignore_extensions="TXT, .Md,.UCAS")
         self.assertEqual([unit.name for unit in archive.units], ["a.pak"])
 
+    def test_custom_candidates_use_their_own_allow_list_and_keep_regular_selection(self):
+        source = self.archive({
+            "inside/patch.pak": b"pak", "inside/patch.ucas": b"ucas", "doc.txt": b"doc",
+            "asset.PNG": b"image", "embedded.zip": b"archive", "skip.7z": b"ignored",
+        })
+        regular_only = self.prepare(source, custom_mod_extensions="")
+        self.assertFalse(regular_only.custom_available)
+        archive = self.prepare(source, custom_archive_import=True, custom_mod_extensions="UCAS, .TXT, png,.ZIP,.7z",
+                               import_ignore_extensions=".7z", archive_import_mode="separate",
+                               archive_preserve_structure=True)
+        self.assertFalse(archive.custom)
+        self.assertEqual(archive.units[0].members, (Path("inside/patch.pak"), Path("inside/patch.ucas")))
+        archive.selected.clear()
+        archive.set_import_kind(True)
+        self.assertEqual([unit.name for unit in archive.units], ["asset.PNG", "doc.txt", "embedded.zip", "patch.ucas"])
+        plans = create_plans([archive], lambda _name: "skip")
+        self.assertEqual([plan.targets for plan in plans], [("asset.PNG",), ("doc.txt",), ("embedded.zip",), ("patch.ucas",)])
+        self.assertTrue(all(plan.custom_mod_mode == "standard" and not plan.is_directory for plan in plans))
+        archive.selected.remove(0)
+        archive.set_import_kind(False)
+        self.assertTrue(archive.preserve_structure)
+        self.assertEqual(create_plans([archive], lambda _name: "skip"), [])
+        archive.set_import_kind(True)
+        self.assertEqual(archive.selected, {1, 2, 3})
+
+    def test_custom_only_archive_accepts_extensionless_payload_and_directory_layout(self):
+        archive_path = self.archive({"package/wrapper/README": b"payload", "ignore.txt": b"ignored"})
+        with self.assertRaisesRegex(ArchiveError, "No supported mod files"):
+            self.prepare(archive_path, import_ignore_extensions="txt")
+        archive = self.prepare(archive_path, custom_archive_import=True, import_ignore_extensions="txt",
+                               archive_preserve_structure=True)
+        self.assertTrue(archive.custom)
+        self.assertFalse(archive.regular_available)
+        archive.set_custom_mod_mode("directories")
+        plans = create_plans([archive], lambda _name: "skip")
+        self.assertEqual(len(plans), 1)
+        self.assertEqual(plans[0].custom_mod_mode, "directories")
+        self.assertEqual(plans[0].targets, (archive.name,))
+        self.assertEqual(plans[0].files[0][1], Path("package/wrapper/README"))
+
+    def test_custom_directory_root_excludes_artwork_outside_the_allow_list(self):
+        archive = self.prepare(self.archive({"main/patch.pak": b"pak", "preview/icon.png": b"image"}),
+                               mod_mode="directories", custom_archive_import=True,
+                               custom_mod_extensions="pak", archive_preserve_structure=True)
+        self.assertEqual(archive.artwork, (Path("preview/icon.png"),))
+        archive.set_import_kind(True)
+        self.assertEqual(archive.artwork, ())
+        plan, = create_plans([archive], lambda _name: "skip")
+        self.assertEqual([relative for _source, relative in plan.files], [Path("main/patch.pak")])
+        archive.set_import_kind(False)
+        self.assertEqual(archive.artwork, (Path("preview/icon.png"),))
+
+    def test_custom_files_publish_under_a_directory_profile_and_survive_filter_changes(self):
+        cfg = {**self.cfg, "mod_mode": "directories", "custom_archive_import": True}
+        Path(cfg["game_mods_dir"]).mkdir()
+        storage.create_game_profile("Fixture", cfg, cfg)
+        archive = self.prepare(self.archive({"patch.ucas": b"ucas", "patch.pak": b"pak"}), **cfg)
+        archive.set_import_kind(True)
+        archive.set_custom_mod_mode("standard")
+        plans = create_plans([archive], lambda _name: "skip")
+        self.assertEqual(execute_plans(cfg, plans), (["patch.pak"], []))
+        mods = discover_mods({**cfg, "custom_archive_import": False, "mod_extensions": ".txt",
+                              "mod_group_extensions": ""})
+        self.assertEqual(len(mods), 1)
+        self.assertEqual(mods[0].name, "patch.pak")
+        self.assertEqual(tuple(member.src.name for member in mods[0].install_files), ("patch.pak", "patch.ucas"))
+        self.assertEqual(mods[0].custom_settings.mode, "custom")
+        self.assertFalse(mods[0].installed)
+
+    def test_custom_replacement_rejects_partial_registered_group(self):
+        cfg = {**self.cfg, "custom_archive_import": True}
+        Path(cfg["game_mods_dir"]).mkdir()
+        storage.create_game_profile("Fixture", cfg, cfg)
+        first = self.prepare(self.archive({"patch.ucas": b"ucas", "patch.pak": b"pak"}), **cfg)
+        first.set_import_kind(True)
+        self.assertEqual(execute_plans(cfg, create_plans([first], lambda _name: "skip")), (["patch.pak"], []))
+        second = self.prepare(self.archive({"patch.pak": b"replacement"}), **cfg)
+        second.set_import_kind(True)
+        replacement = resolve_plans(cfg, create_plans([second], lambda _name: "replace"), lambda _name: "replace")
+        imported, failed = execute_plans(cfg, replacement)
+        self.assertEqual(imported, [])
+        self.assertEqual(len(failed), 1)
+        self.assertEqual((self.source / "patch.pak").read_bytes(), b"pak")
+        self.assertEqual((self.source / "patch.ucas").read_bytes(), b"ucas")
+
+    def test_custom_replacement_rejects_part_of_a_regular_group(self):
+        cfg = {**self.cfg, "custom_archive_import": True}
+        (self.source / "patch.pak").write_bytes(b"pak")
+        (self.source / "patch.ucas").write_bytes(b"ucas")
+        archive = self.prepare(self.archive({"patch.pak": b"replacement"}), **cfg)
+        archive.set_import_kind(True)
+        plans = resolve_plans(cfg, create_plans([archive], lambda _name: "replace"), lambda _name: "replace")
+        imported, failed = execute_plans(cfg, plans)
+        self.assertEqual(imported, [])
+        self.assertEqual(len(failed), 1)
+        self.assertEqual((self.source / "patch.pak").read_bytes(), b"pak")
+        self.assertEqual((self.source / "patch.ucas").read_bytes(), b"ucas")
+
+    def test_custom_metadata_failure_rolls_back_published_file(self):
+        cfg = {**self.cfg, "custom_archive_import": True}
+        old = self.source / "patch.pak"
+        old.write_bytes(b"original")
+        archive = self.prepare(self.archive({"patch.pak": b"replacement"}), **cfg)
+        archive.set_import_kind(True)
+        plans = resolve_plans(cfg, create_plans([archive], lambda _name: "replace"), lambda _name: "replace")
+        with patch("mod_manager.imports.register_custom_import", side_effect=OSError("storage unavailable")):
+            imported, failed = execute_plans(cfg, plans)
+        self.assertEqual(imported, [])
+        self.assertIn("storage unavailable", failed[0])
+        self.assertEqual(old.read_bytes(), b"original")
+        self.assertEqual(list(self.source.glob(".mod-import-*")), [])
+
+    def test_replacing_a_pending_custom_plan_creates_new_custom_settings(self):
+        cfg = {**self.cfg, "custom_archive_import": True}
+        Path(cfg["game_mods_dir"]).mkdir()
+        storage.create_game_profile("Fixture", cfg, cfg)
+        archives = [
+            self.prepare(self.archive({"patch.pak": data}, name=name), **cfg)
+            for name, data in (("first.zip", b"first"), ("second.zip", b"second"))
+        ]
+        for archive in archives:
+            archive.set_import_kind(True)
+        plans = resolve_plans(cfg, create_plans(archives, lambda _name: "replace"), lambda _name: "replace")
+        self.assertEqual(execute_plans(cfg, plans), (["patch.pak"], []))
+        mod, = discover_mods(cfg)
+        self.assertEqual(mod.src.read_bytes(), b"second")
+        self.assertEqual(mod.custom_settings.mode, "custom")
+
     def test_normal_folder_import_filters_nested_files_without_changing_existing_sources(self):
         folder = self.root / "folder"
         (folder / "Data").mkdir(parents=True)

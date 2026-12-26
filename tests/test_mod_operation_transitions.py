@@ -152,24 +152,32 @@ class ModOperationTransitionTests(WindowTestCase):
     def test_progress_reports_real_per_mod_outcomes_for_mixed_copy_install_and_removal(self):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
-            good = root / "good.pak"
-            good.write_bytes(b"payload")
-            mods = [replace(self.mods[0], src=good, dest=root / "installed.pak", installed=False, copy_install=True),
-                    replace(self.mods[1], src=root / "absent.pak", dest=root / "failed.pak", copy_install=True)]
-            events = []
-            with reporting(events.append):
-                result = apply_mods_batch_result(mods)
-            self.assertEqual([item.success for item in result.items], [True, False])
-            self.assertEqual(events[-1].mod_results, result.items)
-            self.assertEqual(mods[0].dest.read_bytes(), b"payload")
-            with reporting(events.append):
-                removed = deactivate_mod_result(mods[0])
-            self.assertTrue(removed.success)
-            self.assertEqual(events[-1].mod_results, (removed,))
-            self.assertFalse(mods[0].dest.exists())
-            self.assertEqual(good.read_bytes(), b"payload")
-            with reporting(events.append), patch("mod_manager.mods.remove_path", side_effect=OSError("Locked")):
-                mods[0].dest.write_bytes(b"payload")
-                with self.assertRaises(OSError):
-                    deactivate_mod_result(mods[0])
-            self.assertEqual(events[-1].mod_results, ())
+            with patch("mod_manager.storage.CONFIG_PATH", root / "config.json"), \
+                    patch("mod_manager.storage.LABELS_PATH", root / "labels.json"), \
+                    patch("mod_manager.storage.PROFILE_DATA_DIR", root / "profiles"):
+                good = root / "good.pak"
+                good.write_bytes(b"payload")
+                mods = [replace(self.mods[0], src=good, dest=root / "installed.pak", installed=False, copy_install=True,
+                                deployment_config=None),
+                        replace(self.mods[1], src=root / "absent.pak", dest=root / "failed.pak", copy_install=True,
+                                deployment_config=None)]
+                events = []
+                with reporting(events.append):
+                    result = apply_mods_batch_result(mods)
+                self.assertEqual([item.success for item in result.items], [True, False])
+                self.assertEqual(events[-1].mod_results, result.items)
+                self.assertEqual(mods[0].dest.read_bytes(), b"payload")
+                with reporting(events.append):
+                    removed = deactivate_mod_result(mods[0])
+                self.assertTrue(removed.success)
+                self.assertEqual(events[-1].mod_results, (removed,))
+                self.assertFalse(mods[0].dest.exists())
+                self.assertEqual(good.read_bytes(), b"payload")
+                self.assertTrue(apply_mods_batch_result([mods[0]]).items[0].success)
+                with reporting(events.append), patch(
+                    "mod_manager.install_transaction._move_no_replace", side_effect=OSError("Locked"),
+                ):
+                    failed = deactivate_mod_result(mods[0])
+                self.assertFalse(failed.success)
+                self.assertEqual(events[-1].mod_results, (failed,))
+                self.assertEqual(mods[0].dest.read_bytes(), b"payload")

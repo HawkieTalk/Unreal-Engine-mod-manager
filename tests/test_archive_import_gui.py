@@ -2,15 +2,17 @@ from __future__ import annotations
 
 import tempfile
 import zipfile
-from functools import partial
 from pathlib import Path
 from unittest.mock import Mock, patch
 
 from PySide6 import QtCore, QtGui
 
 from mod_manager import storage
+from mod_manager.artwork import ARTWORK_SUFFIX, read_artwork
 from mod_manager.dragdrop import TransferredPaths
 from mod_manager.mods import discover_mods, mod_image_path
+from mod_manager.ui.image_io import image_reader, read_preview_image
+from tests.gif_fixture import GIF_BYTES
 from tests.window_fixture import WindowTestCase
 
 
@@ -102,6 +104,7 @@ class ArchiveImportGuiTests(WindowTestCase):
         self.assertIsNotNone(dialog)
         browser = dialog.browser
         self.assertEqual(browser.selector_model.stringList(), ["archive.zip", "second.zip"])
+        self.assertFalse(browser.import_kind.isVisible())
         self.assertFalse(browser.filename.isVisible())
         self.assertEqual(browser.archive.source_name, "archive.zip")
         browser.together.setChecked(False)
@@ -114,6 +117,80 @@ class ArchiveImportGuiTests(WindowTestCase):
         self.assertFalse(browser.together.isChecked())
         self.assertTrue(browser.preserve.isChecked())
         self.assertEqual(browser.model.data(browser.model.index(0, 0), QtCore.Qt.CheckStateRole), QtCore.Qt.Unchecked)
+
+    def test_custom_import_opt_in_reviews_even_one_regular_candidate(self):
+        self.window.cfg["custom_archive_import"] = True
+        self.window._import_paths([self.archive(members={"only.pak": b"payload"})])
+        dialog = self.window.archive_import.dialog
+        self.assertIsNotNone(dialog)
+        browser = dialog.browser
+        self.assertTrue(browser.import_kind.isVisible())
+        self.assertEqual(browser.import_kind.currentData(), "regular")
+        self.assertFalse(browser.custom_mod_mode.isVisible())
+        self.assertEqual(list(self.source.iterdir()), [])
+        dialog.actions.button("import").click()
+        self.assertEqual((self.source / "archive" / "only.pak").read_bytes(), b"payload")
+
+    def test_custom_modes_retain_independent_choices_per_archive(self):
+        self.window.cfg.update(custom_archive_import=True, custom_mod_extensions=".cfg")
+        first = self.archive(members={"regular.pak": b"regular", "nested/custom.cfg": b"custom"})
+        self.window._import_paths([first, self.archive("second.zip")])
+        dialog = self.window.archive_import.dialog
+        browser = dialog.browser
+        self.assertEqual(browser.model.index(0, 1).data(), "regular.pak")
+        browser.import_kind.setCurrentIndex(browser.import_kind.findData("custom"))
+        self.assertTrue(browser.custom_mod_mode.isVisible())
+        self.assertEqual(browser.model.index(0, 1).data(), "custom.cfg")
+        self.assertEqual(browser.custom_mod_mode.currentData(), "standard")
+        self.assertFalse(browser.together.isEnabled())
+        self.assertFalse(browser.preserve.isEnabled())
+        browser.toolbar.button("select_none").click()
+
+        browser.custom_mod_mode.setCurrentIndex(browser.custom_mod_mode.findData("directories"))
+        self.assertTrue(browser.together.isEnabled())
+        self.assertTrue(browser.preserve.isEnabled())
+        browser.together.setChecked(False)
+        browser.preserve.setChecked(True)
+        browser.selector.setCurrentIndex(browser.selector_model.index(1))
+        self.assertFalse(browser.import_kind.isVisible())
+        self.assertTrue(browser.together.isChecked())
+        self.assertFalse(browser.preserve.isChecked())
+
+        browser.selector.setCurrentIndex(browser.selector_model.index(0))
+        self.assertEqual(browser.import_kind.currentData(), "custom")
+        self.assertEqual(browser.custom_mod_mode.currentData(), "directories")
+        self.assertFalse(browser.together.isChecked())
+        self.assertTrue(browser.preserve.isChecked())
+        browser.custom_mod_mode.setCurrentIndex(browser.custom_mod_mode.findData("standard"))
+        self.assertFalse(browser.together.isChecked())
+        self.assertFalse(browser.preserve.isChecked())
+        self.assertEqual(browser.model.index(0, 0).data(QtCore.Qt.CheckStateRole), QtCore.Qt.Unchecked)
+        browser.import_kind.setCurrentIndex(browser.import_kind.findData("regular"))
+        self.assertEqual(browser.model.index(0, 1).data(), "regular.pak")
+        self.assertTrue(browser.together.isChecked())
+        self.assertFalse(browser.preserve.isChecked())
+
+    def test_custom_only_archive_offers_explicit_mode_and_imports_matching_file(self):
+        cfg = self.window.cfg
+        storage.create_game_profile("Archive fixture", cfg, cfg)
+        cfg.update(custom_archive_import=True, custom_mod_extensions=".cfg")
+        path = self.archive(members={"nested/custom.cfg": b"custom", "other.bin": b"other"})
+        self.window._import_paths([path])
+        dialog = self.window.archive_import.dialog
+        self.assertIsNotNone(dialog)
+        browser = dialog.browser
+        self.assertEqual(browser.import_kind.currentData(), "custom")
+        self.assertFalse(browser.import_kind.isEnabled())
+        self.assertTrue(browser.regular_unavailable.isVisible())
+        self.assertEqual(browser.model.rowCount(), 1)
+        self.assertEqual(browser.model.index(0, 1).data(), "custom.cfg")
+        dialog.actions.button("import").click()
+        self.assertIsNone(self.window.archive_import.dialog)
+        self.assertEqual((self.source / "custom.cfg").read_bytes(), b"custom")
+        self.assertFalse((self.source / "other.bin").exists())
+        mod, = discover_mods(cfg)
+        self.assertEqual(mod.name, "custom.cfg")
+        self.assertEqual(mod.custom_settings.mode, "custom")
 
     def test_separate_mode_imports_checked_options_only(self):
         self.window._import_paths([self.archive()])
@@ -176,10 +253,31 @@ class ArchiveImportGuiTests(WindowTestCase):
         controller.handle_mime(mime, 1)
         self.assertEqual(set(browser.archive.images), {0, 1})
         controller.dialog.actions.button("import").click()
-        red = QtGui.QImage(str(mod_image_path(self.window.cfg, "a.pak")))
-        blue = QtGui.QImage(str(mod_image_path(self.window.cfg, "b.pak")))
+        red = read_preview_image(mod_image_path(self.window.cfg, "a.pak"))
+        blue = read_preview_image(mod_image_path(self.window.cfg, "b.pak"))
         self.assertEqual(red.pixelColor(0, 0), QtGui.QColor("red"))
         self.assertEqual(blue.pixelColor(0, 0), QtGui.QColor("blue"))
+
+    def test_animated_gif_preview_keeps_original_payload_through_archive_staging(self):
+        self.window._import_paths([self.archive()])
+        controller = self.window.archive_import
+        browser = controller.dialog.browser
+        browser.together.setChecked(False)
+        source = self.root / "animated.gif"
+        source.write_bytes(GIF_BYTES)
+
+        controller.assign_image(source, 0)
+        staged = browser.archive.images[0]
+        self.assertEqual(read_artwork(staged), GIF_BYTES)
+
+        controller.dialog.actions.button("import").click()
+
+        stored = mod_image_path(self.window.cfg, "a.pak")
+        self.assertEqual(read_artwork(stored), GIF_BYTES)
+        with image_reader(stored) as reader:
+            self.assertEqual(reader.imageCount(), 2)
+            self.assertEqual(reader.read().pixelColor(0, 0), QtGui.QColor("red"))
+            self.assertEqual(reader.read().pixelColor(0, 0), QtGui.QColor("blue"))
 
     def test_qt_bitmap_paste_from_archive_field_assigns_preview_and_releases_temp(self):
         self.window._import_paths([self.archive()])
@@ -198,7 +296,7 @@ class ArchiveImportGuiTests(WindowTestCase):
         with patch("mod_manager.ui.image_clipboard.QtWidgets.QApplication.clipboard", return_value=clipboard), patch(
             "mod_manager.ui.controllers.archive_import_controller.read_clipboard_paths", return_value=[]
         ), patch("mod_manager.ui.app.clipboard_has_files", return_value=False), patch(
-            "mod_manager.ui.image_clipboard.tempfile.NamedTemporaryFile", side_effect=partial(tempfile.NamedTemporaryFile, dir=self.root)
+            "mod_manager.artwork.tempfile.gettempdir", return_value=str(self.root)
         ):
             for kind in (QtCore.QEvent.ShortcutOverride, QtCore.QEvent.KeyPress):
                 event = QtGui.QKeyEvent(kind, QtCore.Qt.Key_V, QtCore.Qt.ControlModifier)
@@ -206,10 +304,12 @@ class ArchiveImportGuiTests(WindowTestCase):
                 if kind == QtCore.QEvent.ShortcutOverride:
                     self.assertEqual(browser.archive.images, {})
         path = browser.archive.images[0]
-        self.assertEqual(QtGui.QImage(str(path)), image)
-        self.assertEqual(list(self.root.glob("mods_clip_*.png")), [])
+        self.assertEqual(path.suffix, ARTWORK_SUFFIX)
+        self.assertTrue(QtGui.QImage(str(path)).isNull())
+        self.assertEqual(read_preview_image(path), image)
+        self.assertEqual(list(self.root.glob("mods_clip_*")), [])
         controller.dialog.actions.button("import").click()
-        preview = QtGui.QImage(str(mod_image_path(self.window.cfg, "a.pak")))
+        preview = read_preview_image(mod_image_path(self.window.cfg, "a.pak"))
         self.assertEqual(preview.pixelColor(0, 0), color)
 
     def test_archive_clipboard_write_failure_reports_error_without_assigning(self):
@@ -329,6 +429,20 @@ class ArchiveImportGuiTests(WindowTestCase):
         self.window.cfg["mods_source_dir"] = str(self.root / "different")
         with patch("mod_manager.ui.dialogs.prompts.show_warning") as warning:
             dialog.actions.button("import").click()
+        warning.assert_called_once()
+        self.assertEqual(list(self.source.iterdir()), [])
+
+    def test_changed_custom_filter_requires_preparing_the_archive_again(self):
+        self.window.cfg.update(custom_archive_import=True, custom_mod_extensions=".ini")
+        path = self.archive(members={"special.ini": b"custom"})
+        self.window._import_paths([path])
+        dialog = self.window.archive_import.dialog
+        self.assertTrue(dialog.browser.archive.custom)
+
+        self.window.cfg["custom_mod_extensions"] = ".pak"
+        with patch("mod_manager.ui.dialogs.prompts.show_warning") as warning:
+            dialog.actions.button("import").click()
+
         warning.assert_called_once()
         self.assertEqual(list(self.source.iterdir()), [])
 

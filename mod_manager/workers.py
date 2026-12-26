@@ -9,23 +9,36 @@ from typing import Any, Callable
 # Picklable task functions (run inside worker processes)
 # ---------------------------------------------------------------------------
 
-def _run_import_batch(cfg: dict, tasks: list) -> tuple:
-    from .mods import import_mod_file, import_mod_image
+def _run_import_batch(cfg: dict, tasks: list, *, prepare_image: Callable | None = None) -> tuple:
+    from .i18n import t
+    from .mods import append_mod_image, import_mod_file
     from .progress import report
     imported, skipped = [], []
+    published = set()
     for index, (kind, path, mod_name, replace) in enumerate(tasks):
         report("progress_importing", mod_name or str(path), index, len(tasks))
         if kind == "group":
             from .imports import publish_plan
 
             ok, msg = publish_plan(cfg, path)
-        elif kind == "image":
-            ok, msg = import_mod_image(cfg, mod_name, path)
+            if ok:
+                published.add(path.name)
+        elif kind == "new_mod_image" and mod_name not in published:
+            ok, msg = False, t("import_image_without_mod", image=path.name, mod=mod_name)
+        elif kind in ("image", "new_mod_image"):
+            try:
+                source = prepare_image(path) if prepare_image else path
+            except (OSError, ValueError) as exc:
+                ok, msg = False, str(exc)
+            else:
+                ok, msg = append_mod_image(cfg, mod_name, source)
         else:
             if mod_name:
                 ok, msg = import_mod_file(cfg, path, replace, mod_name)
             else:
                 ok, msg = import_mod_file(cfg, path, replace)
+            if ok:
+                published.add(mod_name or path.name)
         (imported if ok else skipped).append(msg)
         report("progress_importing", mod_name or str(path), index + 1, len(tasks))
     return imported, skipped

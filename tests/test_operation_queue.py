@@ -181,9 +181,55 @@ class QueueGuiTests(WindowTestCase):
     def test_later_view_choice_survives_an_earlier_settings_save(self):
         self.window.settings.save()
         self.window._set_view_mode("tiles")
+        self.window._set_details_visible(False)
+        views = QtTest.QSignalSpy(self.window.mods_stack.currentChanged)
+        self.deferred.complete()
+        self.assertEqual(views.count(), 0)
+        self.assertIs(self.window.mods_stack.currentWidget(), self.window.tiles_view)
+        self.assertTrue(self.window.detail_scroll.isHidden())
         self.finish_commands()
         self.assertEqual(self.window.cfg["mod_view_mode"], "tiles")
+        self.assertFalse(self.window.cfg["mod_details_visible"])
         self.assertTrue(self.window._is_tile_view())
+
+    def test_view_and_details_round_trip_leaves_mods_in_place_when_saves_complete(self):
+        window = self.window
+        self.mods[:] = [mod_item(f"mod-{number:03}.pak") for number in range(80)]
+        with patch("mod_manager.ui.app.mods_view", return_value=(self.mods, self.mods, 2, 3, {})):
+            window.refresh_mods()
+            self.finish_commands()
+        window.show()
+        self.select_mod_rows(25)
+        scroll = window.mods_table.verticalScrollBar()
+        scroll.setValue(scroll.maximum() // 2)
+        self.assertGreater(scroll.value(), 0)
+        position = scroll.value()
+        selection = window._selected_mod_names()
+        stack_changes = QtTest.QSignalSpy(window.mods_stack.currentChanged)
+        model_resets = QtTest.QSignalSpy(window.mods_model.modelReset)
+        self.assertFalse(window.detail_scroll.isHidden())
+
+        with patch("mod_manager.ui.controllers.library_controller.load_library_snapshot") as scan, patch(
+            "mod_manager.ui.app.save_config"
+        ) as save:
+            window._set_view_mode("tiles")
+            window._set_details_visible(False)
+            window._set_view_mode("list")
+            window._set_details_visible(True)
+            while self.deferred.jobs:
+                self.deferred.complete()
+                self.assertIs(window.mods_stack.currentWidget(), window.mods_table)
+                self.assertFalse(window.detail_scroll.isHidden())
+            scan.assert_not_called()
+            saved = save.call_args.args[0]
+            self.assertEqual(saved["mod_view_mode"], "list")
+            self.assertTrue(saved["mod_details_visible"])
+
+        self.assertEqual(stack_changes.count(), 2)
+        self.assertEqual(model_resets.count(), 0)
+        self.assertEqual(window._selected_mod_names(), selection)
+        self.assertEqual(window.mod_page.get(), 2)
+        self.assertEqual(scroll.value(), position)
 
 
 class SidebarLabelActionTests(WindowTestCase):

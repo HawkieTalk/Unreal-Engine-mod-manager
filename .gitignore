@@ -15,3 +15,4 @@ PROJECT_*
 .pytest_cache/
 assets/7zip/7z.exe
 assets/7zip/7z.dll
+/.idea/

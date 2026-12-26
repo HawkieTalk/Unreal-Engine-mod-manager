@@ -20,9 +20,12 @@ class SchemaShapeTest(unittest.TestCase):
         for spec in schema.all_specs():
             self.assertNotIn("_", spec.label, spec.key)
 
-    def test_integer_settings_declare_a_range(self):
+    def test_integer_settings_declare_bounds(self):
         for spec in schema.all_specs():
-            if spec.kind == schema.INT:
+            if spec.key == schema.MOD_IMAGE_INTERVAL:
+                self.assertEqual(spec.minimum, 1, spec.key)
+                self.assertIsNone(spec.maximum, spec.key)
+            elif spec.kind == schema.INT:
                 self.assertIsNotNone(spec.minimum, spec.key)
                 self.assertIsNotNone(spec.maximum, spec.key)
                 self.assertLess(spec.minimum, spec.maximum, spec.key)
@@ -65,6 +68,16 @@ class SchemaShapeTest(unittest.TestCase):
 
     def test_ui_scale_percent_has_a_default(self):
         self.assertEqual(DEFAULT_CONFIG["ui_scale_percent"], 100)
+
+    def test_image_interval_has_a_safe_default_for_older_or_invalid_gui_config(self):
+        self.assertEqual(schema.mod_image_interval_seconds({}), 5)
+        key = schema.MOD_IMAGE_INTERVAL
+        for value in (0, -1, "", "wrong", None):
+            with self.subTest(value=value):
+                self.assertEqual(schema.mod_image_interval_seconds({key: value}), 5)
+        for value in (1, 5, 60, 61, 120, 10**20):
+            with self.subTest(value=value):
+                self.assertEqual(schema.mod_image_interval_seconds({key: value}), value)
 
     def test_a_new_profile_links_instead_of_copying_and_groups_nothing(self):
         self.assertEqual(DEFAULT_CONFIG["install_mode"], "link")

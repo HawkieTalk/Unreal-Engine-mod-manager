@@ -10,7 +10,7 @@ from app_paths import DEFAULT_CONFIG
 from mod_manager import storage
 from mod_manager.labels import LabelDefinition, LabelState
 from mod_manager.library_snapshot import load_library_snapshot
-from mod_manager.mods import mods_view
+from mod_manager.mods import append_mod_image, mod_image_paths, mods_view
 from mod_manager.storage_policy import storage_policy
 
 
@@ -66,3 +66,12 @@ class LibrarySnapshotTests(unittest.TestCase):
         self.assertEqual(snapshot.profile_id, first_cfg["active_game_profile_id"])
         self.assertEqual(snapshot.presets, {"core": ["combat.pak"]})
         self.assertEqual(snapshot.labels["combat.pak"], "Combat")
+
+    def test_snapshot_loads_ordered_artwork_for_mods_on_other_pages(self):
+        for data in (b"first image", b"second image"):
+            ok, message = append_mod_image(self.cfg, "ui.pak", data)
+            self.assertTrue(ok, message)
+        snapshot = load_library_snapshot(self.cfg)
+        self.assertEqual(snapshot.artwork["combat.pak"], ())
+        self.assertEqual(snapshot.artwork["ui.pak"], mod_image_paths(self.cfg, "ui.pak"))
+        self.assertEqual(len(snapshot.artwork["ui.pak"]), 2)

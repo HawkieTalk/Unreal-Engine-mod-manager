@@ -8,7 +8,7 @@ from mod_manager.keyboard import default_bindings
 from pathlib import Path
 
 APP_NAME = "Mod Manager"
-APP_VERSION = "1.2.45"
+APP_VERSION = "1.2.59"
 INSTALL_MARKER = "mod-manager.machine"
 
 
@@ -65,12 +65,15 @@ DEFAULT_CONFIG = {
     "quick_tools": [],
     "archive_import_mode": "together",
     "archive_preserve_structure": False,
+    "custom_archive_import": False,
+    "custom_mod_extensions": "",
     "import_ignore_extensions": "",
     "page_size": 10,
     "max_mod_name_len": 28,
     "max_preset_name_len": 28,
     "max_label_name_len": 12,
     "gui_theme": "system",
+    "gui_background_transparency_percent": 0,
     "gui_language": "en",
     "gui_animations_enabled": True,
     "keyboard_shortcuts": default_bindings(),
@@ -85,6 +88,7 @@ DEFAULT_CONFIG = {
     "mod_view_mode": "list",
     "trash_view_mode": "list",
     "mod_details_visible": True,
+    "mod_image_interval_seconds": 5,
     "tile_size": 140,
     "window_width": 1200,
     "window_height": 750,

@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import shutil
 import tempfile
 from pathlib import Path
 from threading import Event
@@ -8,6 +7,7 @@ from threading import Event
 from PySide6 import QtCore, QtGui, QtWidgets
 
 from ...archive_backend import ARCHIVE_EXTENSIONS
+from ...artwork import write_temporary_artwork
 from ...folder_actions import ensure_paths
 from ...dragdrop import read_clipboard_paths
 from ...imports import create_plans, execute_plans, ignored_file, prepare_archive, resolve_plans
@@ -19,6 +19,7 @@ from ...import_preview import destination_rows
 from ..dialogs import prompts
 from ..dialogs.archive_import import ArchiveImportDialog
 from ..dialogs.base import show_dialog
+from ..image_io import encode_png, image_reader, read_image_payload
 from ..widgets.drop_target import QtWindowsDropTarget, dropped_paths
 
 
@@ -120,7 +121,8 @@ class ArchiveImportController(QtCore.QObject):
             if not self.archives:
                 self._cleanup()
                 return
-            if (self.dialog or len(self.archives) > 1 or len(self.archives[0].units) > 1
+            if (self.dialog or len(self.archives) > 1 or self.archives[0].custom_available
+                    or len(self.archives[0].units) > 1
                     or (self.archives[0].mode == "together" and self.archives[0].preserve_structure)):
                 self._show_manager()
             else:
@@ -168,7 +170,7 @@ class ArchiveImportController(QtCore.QObject):
                 self.handle_paths(paths)
         elif mime.hasImage():
             image = QtGui.QImage(mime.imageData())
-            self._assign_qimage(image, row if row >= 0 else self.dialog.browser.selected_row)
+            self.assign_image(image, row if row >= 0 else self.dialog.browser.selected_row)
 
     def paste(self) -> None:
         if self.dialog is None or self.dialog.working:
@@ -188,29 +190,26 @@ class ArchiveImportController(QtCore.QObject):
             finally:
                 path.unlink(missing_ok=True)
 
-    def _assign_qimage(self, image: QtGui.QImage, row: int) -> None:
-        if image.isNull() or self.assets is None:
-            return
-        handle = tempfile.NamedTemporaryFile(suffix=".png", dir=self.assets.name, delete=False)
-        path = Path(handle.name)
-        handle.close()
-        if image.save(str(path), "PNG"):
-            self.assign_image(path, row)
-
-    def assign_image(self, source: Path, row: int) -> None:
+    def assign_image(self, source: Path | QtGui.QImage, row: int) -> None:
         if self.dialog is None or self.assets is None:
             return
         archive = self.dialog.browser.archive
         if archive is None or archive.mode != "separate" or not 0 <= row < len(archive.units):
             self.dialog.status.setText(t('switch_to_separate_mode_and_select_a_mod_before_assigning_an_image'))
             return
-        if QtGui.QImageReader(str(source)).size().isEmpty():
-            self.dialog.status.setText(t('this_image_could_not_be_read_the_mod_can_still_be_imported'))
-            return
         try:
-            with tempfile.NamedTemporaryFile(suffix=source.suffix, dir=self.assets.name, delete=False) as handle:
-                target = Path(handle.name)
-            shutil.copy2(source, target)
+            if isinstance(source, QtGui.QImage):
+                image = source
+                data = None
+            else:
+                with image_reader(source) as reader:
+                    image, data = read_image_payload(reader, t('cannot_prepare_the_preview_image'))
+            if image.isNull():
+                self.dialog.status.setText(t('this_image_could_not_be_read_the_mod_can_still_be_imported'))
+                return
+            if data is None:
+                data = encode_png(image, t('cannot_prepare_the_preview_image'))
+            target = write_temporary_artwork(data, prefix="preview-", directory=Path(self.assets.name))
         except OSError as exc:
             self.dialog.status.setText(t('cannot_assign_preview_value0', value0=f'{exc}'))
             return
@@ -223,9 +222,13 @@ class ArchiveImportController(QtCore.QObject):
     def commit(self) -> None:
         if self.publishing or self.scans or self.closed:
             return
-        if any(self.cfg.get(key) != self.window.cfg.get(key) for key in
-               ("active_game_profile_id", "mods_source_dir", "game_mods_dir", "mod_mode", "mod_icon_path")):
-            prompts.show_warning(self.window, t('archive_import'), t('the_game_profile_or_mod_directories_changed_close_this_import_and_add_th'))
+        import_settings = (
+            "active_game_profile_id", "mods_source_dir", "game_mods_dir", "mod_mode", "mod_icon_path",
+            "mod_extensions", "mod_group_extensions", "install_mode", "import_ignore_extensions",
+            "custom_archive_import", "custom_mod_extensions",
+        )
+        if any(self.cfg.get(key) != self.window.cfg.get(key) for key in import_settings):
+            prompts.show_warning(self.window, t('archive_import'), t("archive_import_settings_changed"))
             return
         choose = lambda name: prompts.choose_import_conflict(self.dialog or self.window, name)
         plans = resolve_plans(self.cfg, create_plans(self.archives, choose), choose)

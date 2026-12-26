@@ -11,6 +11,7 @@ from typing import Dict, List
 
 from app_paths import CONFIG_PATH, PRESETS_PATH, LABELS_PATH, PROFILE_DATA_DIR, DEFAULT_CONFIG
 
+from .custom_mod_settings import CUSTOM_INSTALL_KEY
 from .settings_schema import PROFILE_KEYS as GAME_PROFILE_KEYS, QUICK_TOOLS
 from .storage_policy import StorageError, current_policy, profile_config
 from .labels import LabelDefinition, LabelState, state_from_records, unique_names
@@ -261,6 +262,9 @@ def _merge_legacy_records(profile_data, legacy_data):
     for name, legacy_value in legacy_data.items():
         if name in (FAVORITES_KEY, LABEL_DEFINITIONS_KEY):
             continue
+        legacy_value = _without_deployment_receipts(legacy_value)
+        if legacy_value is None:
+            continue
         current = merged.get(name)
         if current is None:
             merged[name] = legacy_value
@@ -281,10 +285,44 @@ def _merge_legacy_records(profile_data, legacy_data):
             changed = True
     return merged if changed else profile_data
 
+
+def _without_deployment_receipts(value):
+    if not isinstance(value, dict):
+        return value
+    custom = value.get(CUSTOM_INSTALL_KEY)
+    if not isinstance(custom, dict):
+        return value
+    cleaned = {}
+    for identity, settings in custom.items():
+        if isinstance(settings, dict):
+            settings = {key: item for key, item in settings.items() if key != "deployment"}
+            if settings:
+                cleaned[identity] = settings
+        else:
+            cleaned[identity] = settings
+    result = {**value}
+    if cleaned:
+        result[CUSTOM_INSTALL_KEY] = cleaned
+    else:
+        result.pop(CUSTOM_INSTALL_KEY, None)
+    return result or None
+
 def _mod_record_data(base_path: Path, data):
     if base_path != LABELS_PATH or not isinstance(data, dict):
         return data
     return {name: value for name, value in data.items() if name != FAVORITES_KEY}
+
+
+def _legacy_profile_data(base_path: Path, data):
+    records = _mod_record_data(base_path, data)
+    if base_path != LABELS_PATH or not isinstance(records, dict):
+        return records
+    compatible = {}
+    for name, value in records.items():
+        value = _without_deployment_receipts(value)
+        if value is not None:
+            compatible[name] = value
+    return compatible
 
 def _load_profile_json(base_path: Path, default):
     path, profile, cfg = _active_profile_context(base_path)
@@ -293,14 +331,14 @@ def _load_profile_json(base_path: Path, default):
     is_legacy_profile = base_path.exists() and _is_first_profile(profile, cfg)
     if not path.exists():
         if is_legacy_profile:
-            data = _mod_record_data(base_path, load_json(base_path, default))
+            data = _legacy_profile_data(base_path, load_json(base_path, default))
             if current_policy().migrate:
                 save_json(path, data)
             return data
         return load_json(path, default)
     data = load_json(path, default)
     if is_legacy_profile:
-        merged = _merge_legacy_records(data, _mod_record_data(base_path, load_json(base_path, default)))
+        merged = _merge_legacy_records(data, _legacy_profile_data(base_path, load_json(base_path, default)))
         if merged is not data:
             if current_policy().migrate:
                 save_json(path, merged)
@@ -337,7 +375,11 @@ def _sync_legacy_records(base_path: Path, records: Dict) -> None:
         if name not in records:
             updated.pop(name)
         else:
-            updated[name] = records[name]
+            compatible = _without_deployment_receipts(records[name])
+            if compatible is None:
+                updated.pop(name, None)
+            else:
+                updated[name] = compatible
     if updated != legacy:
         save_json(base_path, updated)
 
@@ -351,14 +393,17 @@ def save_labels(labels: Dict[str, str]) -> None:
     for name, label in labels.items():
         rec = current.get(name, {})
         data[name] = {
+            **rec,
             "label": label,
             "labels": [label] if label else [],
             "last_managed": rec.get("last_managed"),
             "state": rec.get("state", "undefined"),
         }
     for name, rec in current.items():
-        if name not in data and (rec.get("last_managed") or rec.get("state") != "undefined"):
+        if name not in data and (rec.get("last_managed") or rec.get("state") != "undefined"
+                                 or rec.get(CUSTOM_INSTALL_KEY)):
             data[name] = {
+                **rec,
                 "label": "",
                 "labels": [],
                 "last_managed": rec.get("last_managed"),
@@ -402,10 +447,10 @@ def load_mod_records() -> Dict[str, Dict]:
         _save_mod_record_data(data)
     return data
 
-def save_mod_records(records: Dict[str, Dict]) -> None:
-    _save_mod_record_data(records)
+def save_mod_records(records: Dict[str, Dict], *, sync_legacy: bool = True) -> None:
+    _save_mod_record_data(records, sync_legacy=sync_legacy)
 
-def _save_mod_record_data(records: Dict[str, Dict]) -> None:
+def _save_mod_record_data(records: Dict[str, Dict], *, sync_legacy: bool = True) -> None:
     path = _active_profile_data_path(LABELS_PATH)
     data = dict(records)
     current = load_json(path, {})
@@ -417,7 +462,8 @@ def _save_mod_record_data(records: Dict[str, Dict]) -> None:
         if isinstance(favorites, dict) and favorites:
             data[FAVORITES_KEY] = favorites
     save_json(path, data)
-    _sync_legacy_records(LABELS_PATH, data)
+    if sync_legacy:
+        _sync_legacy_records(LABELS_PATH, data)
 
 
 def load_label_definitions() -> dict[str, LabelDefinition]:

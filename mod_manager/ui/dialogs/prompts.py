@@ -5,6 +5,29 @@ from ...i18n import t
 from PySide6 import QtGui, QtWidgets
 
 
+def choose_preset_creation(parent, snapshot):
+    from .preset_creation import PresetCreationDialog
+
+    dialog = PresetCreationDialog(parent, snapshot)
+    try:
+        if dialog.exec() != QtWidgets.QDialog.Accepted:
+            return None
+        return dialog.preset_name, dialog.selected_mod_names
+    finally:
+        dialog.deleteLater()
+
+
+def choose_install_conflict(parent, conflict) -> str:
+    from .install_conflict import InstallConflictDialog
+
+    dialog = InstallConflictDialog(parent, conflict)
+    try:
+        dialog.exec()
+        return dialog.choice
+    finally:
+        dialog.deleteLater()
+
+
 def review_preset_plan(parent, plan) -> bool:
     from ..widgets.preset_review import PresetReview
     dialog = PresetReview(parent, plan)
@@ -46,8 +69,8 @@ def ask_yes_no(parent, title: str, message: str, *, default_no: bool = False) ->
     return answer == QtWidgets.QMessageBox.Yes
 
 
-def choose_directory(parent, title: str) -> str:
-    return QtWidgets.QFileDialog.getExistingDirectory(parent, title)
+def choose_directory(parent, title: str, directory: str = "") -> str:
+    return QtWidgets.QFileDialog.getExistingDirectory(parent, title, directory)
 
 
 def choose_files(parent, title: str, file_filter: str = "") -> list[str]:
@@ -64,10 +87,10 @@ def choose_color(parent, current: QtGui.QColor, title: str) -> QtGui.QColor:
     return QtWidgets.QColorDialog.getColor(current, parent, title)
 
 
-def choose_preview_image(parent, source, count: int, clipboard: bool = False) -> str:
+def choose_preview_image(parent, source, count: int, clipboard: bool = False, *, added: int = 0) -> str:
     from .preview_confirmation import PreviewConfirmationDialog
 
-    dialog = PreviewConfirmationDialog(parent, source, count, clipboard)
+    dialog = PreviewConfirmationDialog(parent, source, count, clipboard, added=added)
     try:
         dialog.exec()
         return dialog.choice
@@ -100,6 +123,16 @@ def choose_mod_name(parent, mod) -> tuple[str, bool]:
     try:
         accepted = dialog.exec() == QtWidgets.QDialog.Accepted
         return dialog.new_name, accepted
+    finally:
+        dialog.deleteLater()
+
+
+def choose_mod_settings(parent, cfg, mod):
+    from .mod_settings import ModSettingsDialog
+    dialog = ModSettingsDialog(parent, cfg, mod)
+    try:
+        accepted = dialog.exec() == QtWidgets.QDialog.Accepted
+        return dialog.settings if accepted else None
     finally:
         dialog.deleteLater()
 

@@ -11,7 +11,7 @@ from .cli_parser import _order
 from .cli_utils import parse_multi_choice
 from .collection_utils import page_size, page_slice, paginate
 from .mods import list_broken_links, mods_view
-from .presets import preset_mods_to_install, presets_view
+from .presets import presets_view
 from .storage import load_config
 
 
@@ -202,14 +202,7 @@ def _mod_action(command: str, args: list[str], cfg: dict, state: ModView, view) 
             print("No mods available on this page. Nothing changed.")
             return
         require_paths(cfg)
-        overwrite = False
-        if command != "uninstall":
-            overwrite = console.confirm_overwrite([mod for mod in shown if not mod.installed])
-            if overwrite is None:
-                print("Cancelled.")
-                return
-        flags = ["--overwrite"] if overwrite else []
-        console.execute(["mods", command, *operands, *target.arguments(), *flags])
+        console.execute(["mods", command, *operands, *target.arguments()])
 
 
 @console.interactive
@@ -241,17 +234,9 @@ def _preset_action(command: str, args: list[str], cfg: dict, page: int, names: l
     indexes = _indexes(args, names, "preset")
     if indexes is None:
         return
-    flags = []
     if command == "toggle":
         require_paths(cfg)
-        selected = selected_items(names, indexes)
-        work, _missing = preset_mods_to_install(cfg, selected)
-        overwrite = console.confirm_overwrite(work)
-        if overwrite is None:
-            print("Cancelled.")
-            return
-        flags = ["--overwrite"] if overwrite else []
-    console.execute(["presets", command, ",".join(map(str, indexes)), "--page", str(page), *flags])
+    console.execute(["presets", command, ",".join(map(str, indexes)), "--page", str(page)])
 
 
 @console.interactive

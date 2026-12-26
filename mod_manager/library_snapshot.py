@@ -1,7 +1,8 @@
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from copy import deepcopy
+from pathlib import Path
 
 from .labels import ResolvedLabels
 from .library_state import folder_issues
@@ -22,6 +23,7 @@ class LibrarySnapshot:
     preset_records: dict
     installed: frozenset[str]
     broken: tuple[ModItem, ...]
+    artwork: dict[str, tuple[Path, ...]] = field(default_factory=dict)
 
 
 def load_library_snapshot(cfg: dict) -> LibrarySnapshot:
@@ -42,4 +44,5 @@ def load_library_snapshot(cfg: dict) -> LibrarySnapshot:
             folder_issues(cfg), storage.load_presets(), storage.load_preset_records(),
             frozenset(mod.name for mod in mods.list_installed_mods(cfg)),
             tuple(mods.list_broken_links(cfg)),
+            artwork={mod.name: mods.mod_image_paths(cfg, mod.name) for mod in items},
         )

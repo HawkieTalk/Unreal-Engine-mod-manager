@@ -8,7 +8,9 @@ from PySide6 import QtCore, QtGui, QtTest, QtWidgets
 
 from mod_manager import storage
 from mod_manager.models import ModItem
-from mod_manager.mods import mod_image_path
+from mod_manager.mods import apply_mod, discover_mods, mod_image_path
+from mod_manager.storage_policy import storage_policy
+from mod_manager.ui.image_io import read_preview_image
 from mod_manager.ui.theme import tokens
 from tests.window_fixture import WindowTestCase
 
@@ -256,12 +258,15 @@ class ModContextMenuOperationTests(ModContextMenuCase):
         self.start_patch("mod_manager.storage.load_config", return_value=self.window.cfg)
         self.window.cfg["mods_source_dir"] = str(self.source)
         self.window.cfg["game_mods_dir"] = str(self.game)
+        self.window.cfg["install_mode"] = "copy"
+        self.enterContext(storage_policy(config=self.window.cfg))
         for index, old in enumerate(self.mods):
             src, dest = self.source / old.name, self.game / old.name
             src.write_bytes(f"original-{index}".encode())
+            mod = ModItem(old.name, src, dest, False, old.installed, copy_install=True)
             if old.installed:
-                dest.write_bytes(src.read_bytes())
-            self.mods[index] = ModItem(old.name, src, dest, False, old.installed, copy_install=True)
+                self.assertEqual(apply_mod(mod), (True, "OK"))
+            self.mods[index] = mod
         self.start_patch("mod_manager.ui.app.mods_view", side_effect=self.mods_view)
         self.start_patch("mod_manager.ui.app.load_favorites", side_effect=storage.load_favorites)
         self.window.refresh_mods()
@@ -272,9 +277,8 @@ class ModContextMenuOperationTests(ModContextMenuCase):
         self.addCleanup(patcher.stop)
         return result
 
-    def mods_view(self, *args, **kwargs):
-        for mod in self.mods:
-            mod.installed = mod.dest.exists() and mod.dest.read_bytes() == mod.src.read_bytes()
+    def mods_view(self, cfg, *args, **kwargs):
+        self.mods[:] = discover_mods(cfg)
         from mod_manager.labels import ResolvedLabels
 
         return self.mods, self.mods, 1, 1, ResolvedLabels(storage.load_label_state(), [mod.name for mod in self.mods])
@@ -306,11 +310,12 @@ class ModContextMenuOperationTests(ModContextMenuCase):
 
     def test_declining_overwrite_preserves_existing_destination_and_accepting_replaces_it(self):
         self.mods[1].dest.write_bytes(b"keep")
-        for accepted in (False, True):
-            with patch("mod_manager.ui.dialogs.prompts.ask_yes_no", return_value=accepted) as ask:
+        for choice in ("cancel", "replace"):
+            with patch("mod_manager.ui.dialogs.prompts.choose_install_conflict", return_value=choice) as ask:
                 self.trigger(1, "install")
             ask.assert_called_once()
-            self.assertEqual(self.mods[1].dest.read_bytes(), b"original-1" if accepted else b"keep")
+            self.assertEqual(self.window.errors.model.entries, [])
+            self.assertEqual(self.mods[1].dest.read_bytes(), b"original-1" if choice == "replace" else b"keep")
             self.assertEqual(self.mods[1].src.read_bytes(), b"original-1")
 
     def test_failure_is_visible_in_session_error_history(self):
@@ -385,7 +390,7 @@ class ModContextMenuOperationTests(ModContextMenuCase):
         self.assertEqual(confirm.call_args.args[2], 2)
         self.assertTrue(confirm.call_args.kwargs["clipboard"])
         for mod in self.mods:
-            preview = QtGui.QImage(str(mod_image_path(self.window.cfg, mod.name)))
+            preview = read_preview_image(mod_image_path(self.window.cfg, mod.name))
             self.assertEqual(preview.pixelColor(20, 10), QtGui.QColor(QtCore.Qt.red))
         self.assertEqual(path.read_bytes(), original)
 
@@ -406,6 +411,6 @@ class ModContextMenuOperationTests(ModContextMenuCase):
             self.select_mod_rows(0)
             self.trigger(1, "set_image")
         self.assertIsNone(mod_image_path(self.window.cfg, "combat.pak"))
-        preview = QtGui.QImage(str(mod_image_path(self.window.cfg, "ui.pak")))
+        preview = read_preview_image(mod_image_path(self.window.cfg, "ui.pak"))
         self.assertEqual(preview.pixelColor(20, 10), QtGui.QColor(QtCore.Qt.blue))
         self.assertTrue(path.exists())

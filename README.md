@@ -113,11 +113,15 @@ python build-gui-exe.py --pyz
 
 - Install / uninstall mods via symlinks — no file duplication
 - Per game profile install method: links, or physical file copies for games that reject linked files
-- Overwrite confirmation before a copy install replaces files already in the game folder
+- The conflict dialog compares the incoming and existing paths, sizes, and modification dates. Choose Replace for an eligible path, Skip to leave that path alone, or Cancel to stop before writing. You can retry a partially installed mod after resolving the skipped paths.
+- A failed multi-file install rolls back files it created during that attempt while preserving files that were already installed. The noninteractive CLI `--overwrite` flag replaces only compatible unmanaged files.
 - Group several file types into one mod, for example `.pak` + `.utoc` + `.ucas` sharing a name; the detail panel lists every file of the group
 - Game profiles with separate game folders, source folders, presets, labels, and active default selection
 - Add **Quick tools** in a game profile by entering a button name and choosing an application file. Saved tools launch from buttons beside **Details** in the Library. The row scrolls when it runs out of room. On Windows, choose an EXE file or a Windows shortcut (LNK).
-- Presets — save and restore named mod sets
+- Presets — save and restore named mod sets. In the GUI, use **Presets → Create
+  preset** to choose which mods to save. The dialog selects installed mods at
+  first; add inactive mods or remove any selection before saving. Mods shown in
+  label groups remain single preset members, including mods with several labels.
 - Labels — assign several manual labels to a mod, or automatically match labels by name fragments
 - Profile-scoped favorites — star mods independently from labels and combine the favorite, label, and search filters
 - Pagination, search, and ordering; filter suggestions use the complete library and show full names on hover
@@ -139,6 +143,8 @@ python build-gui-exe.py --pyz
 - **Move selected mods to trash** deactivates them and keeps source files, artwork and metadata for 14 days. **Trash** restores mods inactive or permanently deletes selections; **Settings → Empty all trash now** clears every known library's trash after confirmation. Expired entries are removed at startup and hourly while the application is running; closed applications clean up on their next launch. Restore requires the original profile and library path, offers a new name for conflicts, and preserves current edits to existing presets. Missing files removed manually are reconciled when Trash refreshes.
 - Trash supports list and card views. The list fills the available width and gives extra room to mod names. Cards show retained artwork, including images inside mod folders, and a badge with the days remaining. Right-click entries to restore, permanently delete, or open the retained folder. The chosen view is saved independently from Library.
 - **Rename mod**, beside the name in details, beside Trash in the bottom toolbar, and in the context menu, renames one selected mod. File extensions and grouped-file extensions stay intact. Active installations, artwork, manual labels, favorites, and every preset reference follow the new name, including profiles that share the source folder. Automatic labels are recalculated from the new name. Conflicting names are rejected; interrupted changes are recovered on the next launch.
+- **Mod settings**, beside Rename, opens the Automatic / Custom switch for the selected mod. Custom sets the installation folder and method for the whole mod, including grouped files. Folder mods can install as one named folder or install their contents directly in the destination. The folder picker starts in the current valid folder or the game profile's mods folder. **Display name** changes how the mod appears in the library, even while installed. Leave it blank to use the source name. Search matches both names. Automatic follows the game profile and dims the fields in place while retaining the custom selection. Uninstall the mod before changing its destination, installation method, layout or Automatic / Custom mode.
+- In **Mod settings → Files to install**, folder mods can use **All files** or **Selected files**. Check individual files or select a folder to include its current files. The selection belongs to the current game profile and applies to manual activation, the CLI, and presets. Selected files keep their nested paths in the named mod folder or when installed directly into the destination. Newly added files stay unselected in **Selected files** mode. If a selected file disappears, update the selection before activating the mod. Uninstall the mod before changing its file selection. Deactivate it in every profile before renaming a mod that installs selected files inside its named folder.
 - GUI (PySide6/Qt) and CLI interfaces
 - The GUI sidebar opens Library, Labels, Presets, Game profiles, Cleanup, Trash, and Settings in the main window. Use the game selector to switch profiles; in narrow windows the sidebar uses icons with hover tooltips.
 - **Labels** lists the active game's labels, their modes and matching mod counts. Narrowing the list shows only a centered custom or mode icon; hover for the full label details and mod count. Select a label to rename it, choose **Manual** or **Automatic**, and inspect matching mods. Manual mode uses checked mods. Switching modes retains both sets of choices.
@@ -176,22 +182,30 @@ python build-gui-exe.py --pyz
 <details>
 <summary>Mod preview images</summary>
 
-Select a mod and press **Ctrl+V** to set a copied image file, browser image, or screenshot as its preview.
+Select a mod and press **Ctrl+V** to add copied image files, a browser image, or a screenshot to its gallery.
 Windows bitmap images copied directly by other applications are supported without additional image libraries.
 With the default paste shortcut, this also works while the library search or another library text field has focus. Text-only clipboard contents paste normally.
-With multiple mods selected, a confirmation shows the image and the number of previews that will be replaced.
-Paste one image at a time. Without a selection, pasting an image lets you choose a mod.
+Use **Add images** to choose several files at once, or drop images directly on a mod. Without a selection, pasting images lets you choose a mod.
+Adding images to several selected mods requires one confirmation.
 
-**Set preview image** first offers a usable image from the clipboard, with a thumbnail.
+**Set preview image** replaces the cover and keeps the other gallery images. It first offers a usable image from the clipboard, with a thumbnail.
 Choose **Use image** to apply it, **Choose file...** to select another image, or **Cancel** to stop.
 If no single usable image is available, the file chooser opens directly.
 Applying to multiple mods always requires confirmation; accepting the clipboard offer also confirms that batch.
 Preview files are stored locally in the source folder's `images` directory. Original image files are preserved.
+New preview and label icon copies use the portable `.mmimg` format, which Windows Explorer treats as a regular file without an image thumbnail. Mod Manager displays both new and existing artwork, and the new format can be read by applications that support it.
 For folder mods, a game profile can also specify **Icon path inside mod**, for example `assets/icon.png`.
 The path is relative to each mod folder; absolute paths and `..` are not allowed.
 A manually assigned preview takes priority. Missing or unreadable internal images use the usual placeholder and never prevent mod operations.
 Leave the path empty to disable internal icons. After replacing an internal image outside the app, use Refresh to reload artwork.
 In the details panel, previews automatically fit the space below the mod information, including enlarging small images, while preserving their proportions and showing the whole image.
+Details shows up to two rows of thumbnails below the main preview. If fewer than two thumbnails fit below, they move to a column on the right when there is room. Select a thumbnail to show its image. In smaller panels, use the navigation arrows or keyboard shortcuts.
+Hover over an image in **Details** or on a Library tile to see the navigation arrows when the mod has several images. From the keyboard, focus the Details preview and press **Left** or **Right**, or focus a tile and press **Ctrl+Left** or **Ctrl+Right**.
+**Details** changes images every 5 seconds by default. In **Settings → Mods view**, set **Image rotation interval** to a whole number of seconds of at least 1, or enter whole minutes such as `2 min`. Use the arrows on Library tiles to browse manually.
+The archive manager accepts one preview per mod during import. Add more in the Library after importing.
+Animated GIFs play in the main **Details** preview using the GIF frame delays and loop count. The carousel still switches images at the configured interval. Library tiles, thumbnails, and image assignment dialogs show the first frame.
+New GIFs added from files in the Library or archive manager keep their frames in `.mmimg`. If an earlier import saved your GIF as a still image, add the original GIF again to restore animation.
+In **Details**, use the trash button at the lower right to remove the displayed preview, including a legacy cover, after confirmation. The rest of the gallery stays available. Library tiles keep a still preview and show the format at the lower left for multi-frame animations.
 
 </details>
 
@@ -406,18 +420,22 @@ operate on the entire selected page; `toggle` acts only on the given indexes.
 
 `--mod-group-extensions` joins several file types into a single mod. With `.pak,.utoc,.ucas`, the files `Weapon.pak`, `Weapon.utoc` and `Weapon.ucas` become one mod listed as `Weapon.pak` — named after the first extension in the list that is actually present — and installing, uninstalling, or applying a preset covers every member at once. A grouped mod counts as installed only when all of its files are in the game folder; a half-installed group completes on the next install. Grouped extensions are always treated as mod files even when `--mod-extensions` does not list them, and files are only grouped with siblings in the same folder, so a recursive scan never merges two same-named mods from different subfolders.
 
-`--install-mode` selects how mods reach the game folder. `link` (the default) creates symlinks and junctions as before. `copy` physically copies the mod files, for games that refuse to load linked content; uninstalling then deletes those copies from the game folder and never touches your source mods. In copy mode an install that would replace an existing file asks for confirmation first — the GUI shows a dialog listing the affected files, and the CLI prints them and stops unless `--overwrite` is given.
+`--install-mode` selects how mods reach the game folder. `link` (the default) creates symlinks and junctions. `copy` physically copies the mod files for games that refuse to load linked content. Uninstall removes files the manager can verify it installed and preserves the source. Per-mod Custom settings can place a folder mod's contents directly in the destination. The GUI and interactive CLI offer Replace, Skip, or Cancel for each conflict, with Replace limited to compatible unmanaged paths. A failed installation rolls back that mod's changes and restores any files it replaced during the attempt. Noninteractive CLI `--overwrite` applies only to eligible unmanaged paths.
 
 `--mod-mode directories` treats each immediate subfolder of the source as one complete mod, installed under its own folder name.
 The reserved `images` folder and temporary import folders are excluded. Loose files are not listed, and extension filters and recursive scanning do not split folder contents into separate mods.
 `standard` is the default and preserves the existing file, grouping and folder behavior.
 
-In Directories mode, import existing mod folders or archives. Individual mod files must first be placed in a folder.
-Archive import retains **Add files together**, individual selection and **Preserve archive folder structure**; every imported result is a folder.
+In Directories mode, regular imports use existing mod folders or archives. Individual mod files must first be placed in a folder.
+Regular archive import retains **Add files together**, individual selection and **Preserve archive folder structure**. Every regular import result is a folder in this mode.
 Together uses the archive name; separate results use the primary mod filename without its extension.
 Internal artwork is retained alongside the payload, with the same flattening or structure preservation selected for the archive.
 In separate mode, artwork is taken from the selected file group's containing folder and its subfolders.
 Set the profile's icon path to match the resulting layout, for example `icon.png` after flattening or `assets/icon.png` when that structure is preserved.
+
+To import a custom mod, enable **Allow custom archive imports** under **Settings → Import**. In the archive manager, select **Custom mod** under **Import as** and choose its format. **Standard** imports individual files or configured file groups. **Directories** imports folders and can keep the archive's folder structure. The format is set at import and appears in the mod's details. Import adds the mod to the library. Install it from the library when ready.
+
+Set **Custom mod extensions** to a comma-separated list such as `.ini,.pak` to narrow the files offered for custom import. Leave it empty to offer all file types, including images and nested archives. Nested archives are imported as files. **Ignored import extensions** still applies. Changes to these settings apply to future imports.
 
 When the destination file system reports no link support, the GUI and interactive text menus offer to save `copy` in the current game profile and retry only the failed installations. Declining keeps the profile unchanged. Existing successful links and installations stay in place; replacing a conflicting file requires separate confirmation. Failed attempts remain in the GUI session error history. One-shot CLI commands never prompt or change the install method automatically: use `games edit <profile-id> --install-mode copy`, then retry the failed installations.
 
@@ -518,6 +536,8 @@ python mod-manager.py presets delete 2,3
 --gui-theme system|light|dark
 --archive-import-mode together|separate
 --archive-preserve-structure / --no-archive-preserve-structure
+--custom-archive-import / --no-custom-archive-import
+--custom-mod-extensions <exts>             Comma-separated, e.g. .ini,.pak
 --import-ignore-extensions <exts>            Comma-separated, e.g. .txt,.md
 --gui-accent-color-mode system|custom
 --gui-accent-color <#rrggbb>
@@ -546,12 +566,14 @@ The dialog groups the settings into three compact bordered sections:
 | Section | Contains |
 |---|---|
 | Lists | Mods per page, Max mod name length, Max preset name length, Max label length |
-| Appearance | Theme, Accent colour, Text colour, Font family, Font size, Interface scale |
+| Appearance | Theme, Background transparency, Accent colour, Text colour, Font family, Font size, Interface scale |
 | Mods view | Mods view, Tile size, State column width |
 
 Values are validated on save; an out-of-range number is reported by label, for example `Mods per page must be between 1 and 1000.`
 
 `Interface scale` (`ui_scale_percent`) is applied through `QT_SCALE_FACTOR` at startup and needs the application restarted to take effect. `Font family` and `Font size` have a local preview in Settings and apply to the existing interface immediately after saving.
+
+**Background transparency** (`gui_background_transparency_percent`) controls the main window background from 0% (opaque) to 100% (transparent). **Save** applies the value immediately. The system title bar, text, and controls stay visible. The background stays opaque in desktop sessions without transparency support.
 
 The GUI theme, accent color, and text color all apply immediately when saved — no restart needed. While set to `system`, the GUI also follows live OS theme/accent changes without restarting.
 

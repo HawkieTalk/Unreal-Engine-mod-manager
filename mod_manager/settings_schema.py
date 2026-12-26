@@ -19,6 +19,10 @@ COLOR = "color"
 FONT = "font"
 SHORTCUTS = "shortcuts"
 QUICK_TOOLS = "quick_tools"
+BACKGROUND_TRANSPARENCY = "gui_background_transparency_percent"
+MOD_IMAGE_INTERVAL = "mod_image_interval_seconds"
+SECONDS_PER_MINUTE = 60
+MOD_MODE_LABELS = (t("mod_mode_standard"), t("mod_mode_directories"))
 
 INTERNAL_KEYS = frozenset({
     "active_game_profile_id",
@@ -45,10 +49,20 @@ class FieldSpec:
     depends_on: tuple | None = None
     browse: bool = False
     choice_labels: tuple[str, ...] = ()
+    suffix: str = ""
+    duration: bool = False
 
     @property
     def range_text(self) -> str:
+        if self.maximum is None:
+            return t("at_least_value0", value0=self.minimum)
+        if self.minimum is None:
+            return t("at_most_value0", value0=self.maximum)
         return f"between {self.minimum} and {self.maximum}"
+
+    @property
+    def uses_spin_box(self) -> bool:
+        return self.kind == INT and (bool(self.suffix) or self.duration)
 
 
 GAME_NAME_FIELD = FieldSpec(
@@ -79,6 +93,40 @@ LABEL_MEMBERS_FIELD = FieldSpec(
     "label_members", t('manual_mods'), t('check_mods_to_assign_this_label_manually_these_choices_are_retained_when'), TEXT,
 )
 
+MOD_SETTINGS_MODE_FIELD = FieldSpec(
+    "mode", t("mod_settings_mode"), t("mod_settings_mode_help"), CHOICE,
+    choices=("automatic", "custom"),
+    choice_labels=(t("automatic"), t("mod_settings_custom")),
+)
+MOD_SETTINGS_FOLDER_FIELD = FieldSpec(
+    "folder", t("mod_settings_folder"), t("mod_settings_folder_help"), PATH, browse=True,
+)
+MOD_SETTINGS_METHOD_FIELD = FieldSpec(
+    "install_mode", t("install_method"), t("mod_settings_method_help"), CHOICE,
+    choices=("link", "copy"), choice_labels=(t("mod_settings_link"), t("mod_settings_copy")),
+)
+MOD_SETTINGS_DISPLAY_NAME_FIELD = FieldSpec(
+    "display_name", t("mod_settings_display_name"), t("mod_settings_display_name_help"), TEXT,
+)
+MOD_SETTINGS_LAYOUT_FIELD = FieldSpec(
+    "layout", t("mod_layout"), t("mod_layout_help"), CHOICE,
+    choices=("folder", "contents"), choice_labels=(t("mod_layout_folder"), t("mod_layout_contents")),
+)
+MOD_SETTINGS_FILES_FIELD = FieldSpec(
+    "selected_files", t("mod_files_label"), t("mod_files_help"), CHOICE,
+    choices=("all", "selected"), choice_labels=(t("mod_files_all"), t("mod_files_selected")),
+)
+
+ARCHIVE_IMPORT_KIND_FIELD = FieldSpec(
+    "archive_import_kind", t("archive_import_kind"), t("archive_import_kind_help"), CHOICE,
+    choices=("regular", "custom"), choice_labels=(t("archive_import_regular"), t("archive_import_custom")),
+)
+ARCHIVE_CUSTOM_MOD_MODE_FIELD = FieldSpec(
+    "archive_custom_mod_mode", t("archive_custom_mod_mode"), t("archive_custom_mod_mode_help"), CHOICE,
+    choices=MOD_MODES, choice_labels=MOD_MODE_LABELS,
+)
+
+
 MODS_FIELDS = (
     FieldSpec(
         key="mod_mode",
@@ -86,7 +134,7 @@ MODS_FIELDS = (
         tooltip=t("mod_mode_help"),
         kind=CHOICE,
         choices=MOD_MODES,
-        choice_labels=(t("mod_mode_standard"), t("mod_mode_directories")),
+        choice_labels=MOD_MODE_LABELS,
     ),
     FieldSpec(
         key="mod_icon_path",
@@ -176,6 +224,11 @@ LIST_FIELDS = (
     ),
 )
 
+BACKGROUND_TRANSPARENCY_FIELD = FieldSpec(
+    BACKGROUND_TRANSPARENCY, t("background_transparency"), t("background_transparency_help"),
+    INT, minimum=0, maximum=100, suffix="%",
+)
+
 APPEARANCE_FIELDS = (
     FieldSpec("gui_animations_enabled", t("interface_animations"), t("interface_animations_help"), FLAG),
     FieldSpec("gui_language", t("language_label"), t("language_help"), CHOICE, choices=available_languages()),
@@ -192,6 +245,7 @@ APPEARANCE_FIELDS = (
         kind=CHOICE,
         choices=("system", "light", "dark"),
     ),
+    BACKGROUND_TRANSPARENCY_FIELD,
     FieldSpec(
         key="gui_accent_color_mode",
         label=t('accent_colour'),
@@ -244,6 +298,11 @@ APPEARANCE_FIELDS = (
     ),
 )
 
+MOD_IMAGE_INTERVAL_FIELD = FieldSpec(
+    MOD_IMAGE_INTERVAL, t("mod_image_interval"), t("mod_image_interval_help"),
+    INT, minimum=1, duration=True,
+)
+
 MODS_VIEW_FIELDS = (
     FieldSpec(
         key="trash_view_mode",
@@ -259,6 +318,7 @@ MODS_VIEW_FIELDS = (
         kind=CHOICE,
         choices=("list", "tiles"),
     ),
+    MOD_IMAGE_INTERVAL_FIELD,
     FieldSpec(
         key="tile_size",
         label=t('tile_size'),
@@ -290,6 +350,18 @@ IMPORT_FIELDS = (
         label=t('preserve_archive_folder_structure'),
         tooltip=t('keep_paths_inside_the_archive_separate_mode_creates_a_folder_for_each_mo'),
         kind=FLAG,
+    ),
+    FieldSpec(
+        key="custom_archive_import",
+        label=t("custom_archive_import"),
+        tooltip=t("custom_archive_import_help"),
+        kind=FLAG,
+    ),
+    FieldSpec(
+        key="custom_mod_extensions",
+        label=t("custom_mod_extensions"),
+        tooltip=t("custom_mod_extensions_help"),
+        kind=TEXT,
     ),
     FieldSpec(
         key="import_ignore_extensions",
@@ -335,12 +407,31 @@ def label_for(key: str) -> str:
 
 def parse_int(spec: FieldSpec, value) -> int:
     try:
-        number = int(str(value).strip().rstrip("%"))
+        text = str(value).strip()
+        number = int(text if spec.duration else text.rstrip("%"))
     except (TypeError, ValueError):
         raise ValueError(t('value0_must_be_a_whole_number', value0=f'{spec.label}')) from None
-    if spec.minimum is not None and spec.maximum is not None and not spec.minimum <= number <= spec.maximum:
+    below_minimum = spec.minimum is not None and number < spec.minimum
+    above_maximum = spec.maximum is not None and number > spec.maximum
+    if below_minimum or above_maximum:
         raise ValueError(t('value0_must_be_value1', value0=f'{spec.label}', value1=f'{spec.range_text}'))
     return number
+
+
+def _read_int_or_default(spec: FieldSpec, cfg: dict) -> int:
+    default = DEFAULT_CONFIG[spec.key]
+    try:
+        return parse_int(spec, cfg.get(spec.key, default))
+    except ValueError:
+        return default
+
+
+def background_transparency(cfg: dict) -> int:
+    return _read_int_or_default(BACKGROUND_TRANSPARENCY_FIELD, cfg)
+
+
+def mod_image_interval_seconds(cfg: dict) -> int:
+    return _read_int_or_default(MOD_IMAGE_INTERVAL_FIELD, cfg)
 
 
 def normalize_choice(spec: FieldSpec, value) -> str:
@@ -354,6 +445,10 @@ def normalize_color(spec: FieldSpec, value) -> str:
 
 
 def read_value(spec: FieldSpec, cfg: dict):
+    if spec.key == BACKGROUND_TRANSPARENCY:
+        return str(background_transparency(cfg))
+    if spec.key == MOD_IMAGE_INTERVAL:
+        return str(mod_image_interval_seconds(cfg))
     value = cfg.get(spec.key, DEFAULT_CONFIG.get(spec.key, ""))
     if spec.kind == QUICK_TOOLS:
         return parse_quick_tools(value, strict=False)

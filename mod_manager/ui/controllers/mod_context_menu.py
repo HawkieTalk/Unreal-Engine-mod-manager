@@ -69,29 +69,34 @@ class ModContextMenu(QtCore.QObject):
         index = view.indexAt(pos)
         if not index.isValid():
             return
-        selected = index.row() in window._selected_rows(view)
+        selection = window._selected_rows(view)
+        selected = index.row() in selection
         names = tuple(window._selected_mod_names()) if selected else (window.current_mods_shown[index.row()].name,)
+        settings_index = index.siblingAtColumn(0) if not selected or len(selection) == 1 else None
         if not window._mods_available(names):
             return
         self.menu = menu = QtWidgets.QMenu(window)
         menu.setToolTipsVisible(True)
         menu.aboutToHide.connect(lambda: self._hidden(menu))
-        self._populate(menu, names)
+        self._populate(menu, names, settings_index)
         menu.popup(view.viewport().mapToGlobal(pos))
 
     def _action(
         self, menu: QtWidgets.QMenu, names: tuple[str, ...], key: str,
-        text: str, icon: str, callback: Callable,
+        text: str, icon: str, callback: Callable, *, index: QtCore.QModelIndex | None = None,
     ) -> QtGui.QAction:
         action = menu.addAction(self.window._icon(icon), text)
         action.setData(key)
         action.setProperty("iconName", icon)
         action.setIconVisibleInMenu(True)
         revision = self._revision
-        action.triggered.connect(lambda _checked=False: self._invoke(revision, names, callback))
+        action.triggered.connect(lambda _checked=False: self._invoke(revision, names, callback, index))
         return action
 
-    def _invoke(self, revision: int, names: tuple[str, ...], callback: Callable) -> None:
+    def _invoke(
+        self, revision: int, names: tuple[str, ...], callback: Callable,
+        index: QtCore.QModelIndex | None,
+    ) -> None:
         window = self.window
         if revision != self._revision or window.busy or not window._is_mods_tab_active():
             return
@@ -100,15 +105,21 @@ class ModContextMenu(QtCore.QObject):
         if not window._mods_available(names):
             return
         self.close()
-        window._select_mod_names(list(names))
+        if index is None:
+            window._select_mod_names(list(names))
+        else:
+            selection = window._current_mod_view().selectionModel()
+            selection.setCurrentIndex(index, QtCore.QItemSelectionModel.ClearAndSelect | QtCore.QItemSelectionModel.Rows)
         callback()
 
-    def _populate(self, menu: QtWidgets.QMenu, names: tuple[str, ...]) -> None:
+    def _populate(
+        self, menu: QtWidgets.QMenu, names: tuple[str, ...], settings_index: QtCore.QModelIndex | None,
+    ) -> None:
         window = self.window
         mods = [mod for mod in window.current_mods_shown if mod.name in names]
         if any(not mod.installed for mod in mods):
             self._action(menu, names, "install", t('install_action'), "install", window._install_selected_mods)
-        if any(mod.installed for mod in mods):
+        if any(mod.has_installation for mod in mods):
             self._action(menu, names, "uninstall", t('uninstall_action'), "uninstall", window._uninstall_selected_mods)
         menu.addSeparator()
         favorite = all(name in window.current_mod_favorites for name in names)
@@ -119,8 +130,16 @@ class ModContextMenu(QtCore.QObject):
         assignment = self._action(menu, names, "add_label", t('assign_label'), "label_add", self._assign_label)
         assignment.setEnabled(bool(window._manual_label_names()))
         self._action(menu, names, "set_image", t('set_preview_image'), "image", window._set_mod_image)
+        self._action(menu, names, "add_images", t("add_mod_images"), "add", window._add_mod_images)
         if len(mods) == 1:
             self._action(menu, names, "rename_mod", t("rename_mod"), "edit", window._rename_selected_mod)
+        if settings_index is not None:
+            action = self._action(
+                menu, names, "mod_settings", t("mod_settings"), "settings", window._open_mod_settings,
+                index=settings_index,
+            )
+            action.setToolTip(t("mod_settings_help"))
+        if len(mods) == 1:
             menu.addSeparator()
             mod = mods[0]
             self._action(menu, names, "source", t('show_source_in_explorer'), "folder", lambda: select_in_explorer(mod.src))
