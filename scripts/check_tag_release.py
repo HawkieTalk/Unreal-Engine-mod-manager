@@ -144,7 +144,13 @@ def check_release() -> None:
     build = [*python, "build-gui-exe.py"]
     release = [*python, "-m", "tools.release"]
     run_stage("Prepare and verify the pinned archive backend", [*build, "--prepare-only"], snapshot, environment)
-    run_stage("Run the complete configured pytest suite", [*python, "-m", "pytest"], snapshot, environment)
+    test_report = run / "pytest.xml"
+    run_stage(
+        f"Run the complete configured pytest suite (report: {test_report})",
+        [*python, "-m", "pytest", "--junitxml", str(test_report)],
+        snapshot,
+        environment,
+    )
     run_stage("Build the onedir executable", [*build, "--exe", "--onedir"], snapshot, environment)
     run_stage(
         "Build the onefile executable", [*build, "--exe", "--onefile", "--no-clean-before"], snapshot, environment,

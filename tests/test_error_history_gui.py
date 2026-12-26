@@ -63,6 +63,12 @@ class ErrorHistoryGuiTests(WindowTestCase):
             self.assertEqual(apply_mod(self.mod), (True, "OK"))
         self.mod.installed = True
 
+    def select_core_preset(self):
+        model = self.window.presets_model
+        index = model.index(model.keys.index("core"), 0)
+        flags = QtCore.QItemSelectionModel.ClearAndSelect | QtCore.QItemSelectionModel.Rows
+        self.window.presets_table.selectionModel().select(index, flags)
+
     def test_link_error_is_visible_in_clickable_status_and_full_details(self):
         self.assertEqual(self.window.errors.button.text(), "Errors: 0")
         self.assertFalse(self.window.errors.button.isEnabled())
@@ -136,7 +142,7 @@ class ErrorHistoryGuiTests(WindowTestCase):
         self.assertEqual(self.window.context.status_text, "Installed 0/1 on page 1. Errors: 1.")
 
     def test_preset_install_reports_file_error(self):
-        self.window.presets_table.selectRow(0)
+        self.select_core_preset()
         self.window._toggle_selected_presets()
         entry = self.window.errors.model.entries[0]
         self.assertEqual(entry.failure.src, self.mod.src)
@@ -164,7 +170,7 @@ class ErrorHistoryGuiTests(WindowTestCase):
 
     def test_preset_uninstall_and_page_uninstall_keep_details(self):
         self.install_managed_copy()
-        self.window.presets_table.selectRow(0)
+        self.select_core_preset()
         with storage_policy(config=self.window.cfg), patch(
             "mod_manager.install_transaction._move_no_replace", side_effect=PermissionError("Cannot remove deployment"),
         ):
@@ -177,7 +183,7 @@ class ErrorHistoryGuiTests(WindowTestCase):
 
     def test_missing_preset_mod_and_unexpected_operation_failure_have_context(self):
         with patch("mod_manager.preset_plan.load_presets", return_value={"core": ["missing.pak"]}):
-            self.window.presets_table.selectRow(0)
+            self.select_core_preset()
             self.window._toggle_selected_presets()
         first = self.window.errors.model.entries[0]
         self.assertEqual(first.mod, "missing.pak")
