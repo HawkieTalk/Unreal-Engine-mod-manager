@@ -15,7 +15,6 @@ from .custom_mod_settings import (
 from .i18n import t
 from .import_registry import _registry_path, _source_key
 from .install_manifest import DEPLOYMENT_KEY, active_receipt, path_key, path_token, receipt_binding, receipt_files, uses_contents
-from .install_transaction import deployment_lock
 from .links import mklink, unlink_path
 from .mod_artwork import GALLERY_DIRECTORY, IMAGES_DIRECTORY, MOD_PREVIEW_EXTENSIONS, gallery_directory
 from .models import ModItem
@@ -224,9 +223,23 @@ def _journal_directory():
     return storage.PROFILE_DATA_DIR / "renames"
 
 
-def pending_renames() -> bool:
+def pending_renames(cfg: dict | None = None) -> bool:
     directory = _journal_directory()
-    return directory.exists() and any(directory.glob("*.json"))
+    if directory.exists() and any(directory.glob("*.json")):
+        return True
+    if cfg is not None:
+        from .version_switch import pending
+
+        return any(pending(profile) for profile in _version_profiles(cfg))
+    return False
+
+
+def _version_profiles(cfg: dict):
+    profiles = [cfg, *cfg.get("game_profiles", [])]
+    roots = {Path(profile["mods_source_dir"]).expanduser().resolve() for profile in profiles
+             if profile.get("mods_source_dir")}
+    for root in roots:
+        yield next(_profiles(cfg, root), cfg)
 
 
 def _write_journal(path, data):
@@ -302,6 +315,11 @@ def _prepare(cfg, mod, name, identifier):
     if len(targets) != len(set(targets)):
         raise ValueError(t("rename_invalid"))
     changes = _metadata_changes(affected)
+    from .versions import catalog_path, renamed_catalog
+
+    updated_catalog = renamed_catalog(cfg, moves)
+    if updated_catalog is not None:
+        changes[catalog_path(cfg)] = updated_catalog
     artwork = {}
     for _pinned, pairs in affected:
         for old_mod, new_mod in pairs:
@@ -434,12 +452,14 @@ def _rollback(data):
 
 
 def rename_mod(cfg: dict, mod: ModItem, new_name: str) -> RenameResult:
+    from .versions import version_lock
+
     name = validate_name(mod, new_name)
     recover_renames(cfg)
     if name == mod.name:
         return RenameResult(mod.name, name, ())
     identifier = str(uuid4())
-    with deployment_lock, storage_policy(config=cfg):
+    with version_lock(cfg), storage_policy(config=cfg):
         data, renamed = _prepare(cfg, mod, name, identifier)
         journal = _journal_directory() / f"{identifier}.json"
         _write_journal(journal, data)
@@ -481,6 +501,10 @@ def rename_mod(cfg: dict, mod: ModItem, new_name: str) -> RenameResult:
 
 def recover_renames(cfg: dict) -> None:
     from .rename_journal import validate_journal
+    from .version_switch import recover
+
+    for profile in _version_profiles(cfg):
+        recover(profile)
     directory = _journal_directory()
     if not directory.exists():
         return

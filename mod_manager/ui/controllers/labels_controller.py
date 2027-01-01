@@ -1,31 +1,27 @@
 from __future__ import annotations
 
-from ...i18n import t
-
 from copy import deepcopy
 
-from PySide6 import QtCore, QtGui
+from PySide6 import QtCore
 
+from ...i18n import t
 from ...labels import AUTOMATIC, MANUAL, LabelDefinition, LabelState, merge_label_states
 from ...storage import load_label_state, save_label_state
 from ..dialogs import prompts
-from ..widgets.label_editor import LabelEditor
-from ..widgets.label_fragments import FragmentDraft
-from ..widgets.label_lists import update_label_item
-from ..widgets.workspace import WorkspacePage
-from .widget_registry import ACTIONS
-from .label_artwork_controller import LabelArtworkController
+from ..pages.labels import LabelsPage
 from ..theme import tokens
+from ..widgets.label_fragments import FragmentDraft
+from .label_artwork_controller import LabelArtworkController
+from .widget_registry import ACTIONS
 
 
 class LabelsController(QtCore.QObject):
     def __init__(self, window):
         super().__init__(window)
         self.window = window
-        self.page = WorkspacePage(t('labels'), t('labels_autosave_help'))
-        self.editor = LabelEditor()
+        self.page = LabelsPage()
+        self.editor = self.page.editor
         self.artwork = LabelArtworkController(self)
-        self.page.body.addWidget(self.editor)
         self.drafts: dict[str, LabelState] = {}
         self.saved: dict[str, LabelState] = {}
         self.renames: dict[str, dict[str, str]] = {}
@@ -42,15 +38,14 @@ class LabelsController(QtCore.QObject):
         self.save_timer.setInterval(tokens.LABEL_SAVE_DELAY_MS)
         self.save_timer.timeout.connect(self.save)
         editor = self.editor
-        editor.list_view.selectionModel().currentChanged.connect(self._select)
-        editor.name_edit.textEdited.connect(self._rename)
-        editor.mode_box.currentIndexChanged.connect(self._edit)
-        editor.terms_edit.changed.connect(self._edit)
-        editor.terms_edit.validationFailed.connect(editor.status.setText)
-        editor.manual_model.checkedChanged.connect(self._check)
-        editor.toolbar.connect({"add": self.add, "delete": self.delete})
-        editor.retry.clicked.connect(self.save)
-        editor.reload.clicked.connect(self.reload_saved)
+        editor.labelSelected.connect(self._select)
+        editor.nameEdited.connect(self._rename)
+        editor.ruleEdited.connect(self._edit)
+        editor.membershipChanged.connect(self._check)
+        editor.addRequested.connect(self.add)
+        editor.deleteRequested.connect(self.delete)
+        editor.retryRequested.connect(self.save)
+        editor.reloadRequested.connect(self.reload_saved)
         window.registry.extend(ACTIONS, editor.toolbar.buttons.values())
 
     @property
@@ -79,32 +74,17 @@ class LabelsController(QtCore.QObject):
     def _rebuild(self, selected: str = "") -> None:
         self._rebuilding = True
         self._loading = True
-        self.editor.list_model.clear()
-        names = sorted(self.state.definitions, key=str.casefold)
-        counts = self._counts()
-        for name in names:
-            definition = self.state.definitions[name]
-            count = counts[name]
-            item = QtGui.QStandardItem()
-            item.setEditable(False)
-            update_label_item(item, name, definition.mode, count, definition)
-            self.editor.list_model.appendRow(item)
+        definitions = self.state.definitions
+        self.editor.set_labels(definitions, self._counts())
         self._loading = False
-        if names:
-            row = names.index(selected) if selected in names else 0
-            index = self.editor.list_model.index(row, 0)
-            self.editor.list_view.setCurrentIndex(index)
+        if definitions:
+            self.editor.select_label(selected)
         else:
             self.selected = ""
             self._loading = True
-            self.editor.name_edit.clear()
-            self.editor.terms_edit.bind(FragmentDraft())
-            self.editor.manual_model.set_choices([], set())
-            self.editor.details.setEnabled(False)
-            self.editor.matches_model.set_matches([], [])
-            self.editor.matches_heading.setText(t('matching_mods_0'))
+            self.editor.clear_label()
             self._loading = False
-        self.editor.toolbar.set_enabled("delete", bool(names))
+        self.editor.toolbar.set_enabled("delete", bool(definitions))
         self._rebuilding = False
         self._update_status()
 
@@ -115,26 +95,11 @@ class LabelsController(QtCore.QObject):
         if self.selected not in self.state.definitions:
             self._rebuild()
             return
-        model = self.editor.list_model
-        counts = self._counts()
-        with QtCore.QSignalBlocker(self.editor.list_view.selectionModel()):
-            for row in reversed(range(model.rowCount())):
-                if model.item(row).data(QtCore.Qt.UserRole) not in self.state.definitions:
-                    model.removeRow(row)
-            items = {model.item(row).data(QtCore.Qt.UserRole): model.item(row) for row in range(model.rowCount())}
-            for name, definition in self.state.definitions.items():
-                item = items.get(name)
-                if item is None:
-                    item = QtGui.QStandardItem()
-                    item.setEditable(False)
-                    model.appendRow(item)
-                update_label_item(item, name, definition.mode, counts[name], definition)
-            model.sort(0)
+        self.editor.refresh_labels(self.state.definitions, self._counts())
 
-    def _select(self, index, _previous) -> None:
-        if self._loading or not index.isValid():
+    def _select(self, selected: str) -> None:
+        if self._loading:
             return
-        selected = index.data(QtCore.Qt.UserRole)
         if not self._rebuilding and self.selected and self.selected in self.state.definitions:
             self.save(commit_fragments=True)
         if selected not in self.state.definitions:
@@ -143,19 +108,15 @@ class LabelsController(QtCore.QObject):
         self.selected = selected
         definition = self.state.definitions[self.selected]
         self._loading = True
-        editor = self.editor
-        editor.details.setEnabled(True)
-        editor.name_edit.setText(self.name_inputs[self.profile_id].get(self.selected, self.selected))
-        editor.mode_box.setCurrentIndex(1 if definition.mode == AUTOMATIC else 0)
-        editor.artwork.set_definition(definition)
         draft = self.fragments[self.profile_id].setdefault(
             self.selected, FragmentDraft(list(definition.terms), exclusions=list(definition.exclusions)))
-        editor.terms_edit.bind(draft)
-        editor.manual_model.set_choices(
+        self.editor.bind_label(
+            self.name_inputs[self.profile_id].get(self.selected, self.selected),
+            definition,
+            draft,
             self.window.current_mod_names,
             {mod for mod, labels in self.state.assignments.items() if self.selected in labels},
         )
-        editor.set_automatic(definition.mode == AUTOMATIC)
         self._loading = False
         self._preview()
 
@@ -168,7 +129,7 @@ class LabelsController(QtCore.QObject):
             old = self.selected
             self.state.rename(old, name)
         except ValueError as error:
-            self.editor.status.setText(str(error))
+            self.editor.set_status(str(error))
             self.window.workspace.set_dirty("labels", True)
             return
         self.selected = name.strip()
@@ -177,11 +138,10 @@ class LabelsController(QtCore.QObject):
         if draft is not None:
             self.fragments[self.profile_id][self.selected] = draft
         self.renames[self.profile_id] = {original: self.selected if value == old else value for original, value in self.renames[self.profile_id].items()}
-        item = self.editor.list_model.itemFromIndex(self.editor.list_view.currentIndex())
-        item.setData(self.selected, QtCore.Qt.UserRole)
+        self.editor.rename_selected_label(self.selected)
         self._preview()
 
-    def _edit(self, *_args) -> None:
+    def _edit(self) -> None:
         if self._loading or not self.selected:
             return
         definition = self.state.definitions[self.selected]
@@ -202,17 +162,14 @@ class LabelsController(QtCore.QObject):
     def _preview(self) -> None:
         names = [mod for mod in self.window.current_mod_names if self.selected in self.state.members(mod)]
         definition = self.state.definitions[self.selected]
-        self.editor.matches_model.set_matches(names, definition.terms if definition.mode == AUTOMATIC else [])
-        self.editor.matches_heading.setText(t('matching_mods_value0', value0=f'{len(names)}'))
-        item = self.editor.list_model.itemFromIndex(self.editor.list_view.currentIndex())
-        update_label_item(item, self.selected, definition.mode, len(names), definition)
+        self.editor.show_matches(self.selected, definition, names)
         self._update_status()
         if not self._loading:
             self.save_timer.start()
 
     def _update_status(self) -> None:
         changed = self.state != self.saved[self.profile_id] or bool(self.name_inputs[self.profile_id])
-        self.editor.status.setText(t('unsaved_changes') if changed else t('all_saved'))
+        self.editor.set_status(t('unsaved_changes') if changed else t('all_saved'))
         dirty = any(state != self.saved.get(profile) or bool(self.name_inputs.get(profile))
                     for profile, state in self.drafts.items())
         dirty = dirty or bool(self.selected and self.editor.name_edit.text().strip() != self.selected)
@@ -226,8 +183,7 @@ class LabelsController(QtCore.QObject):
             name = t('new_label_value0', value0=f'{index}')
         self.state.definitions[name] = LabelDefinition()
         self._rebuild(name)
-        self.editor.name_edit.setFocus()
-        self.editor.name_edit.selectAll()
+        self.editor.focus_name()
         self.save_timer.start()
 
     def delete(self) -> None:
@@ -238,7 +194,7 @@ class LabelsController(QtCore.QObject):
             self.name_inputs[self.profile_id].pop(self.selected, None)
             self.selected = ""
             self._rebuild()
-            self.editor.status.setText(t('unsaved_changes'))
+            self.editor.set_status(t('unsaved_changes'))
             self.save_timer.start()
 
     def _commit_fragments(self) -> bool:
@@ -252,7 +208,7 @@ class LabelsController(QtCore.QObject):
                 candidate.definitions[name].exclusions = list(exclusions)
             candidate.validate()
         except ValueError as error:
-            self.editor.status.setText(str(error))
+            self.editor.set_status(str(error))
             return False
         for name, (terms, exclusions) in values.items():
             draft = drafts[name]
@@ -277,7 +233,7 @@ class LabelsController(QtCore.QObject):
         was_failed = self._save_failed
         self._save_failed = False
         if self.name_inputs[self.profile_id]:
-            self.editor.status.setText(t('enter_a_unique_nonempty_label_name_before_saving'))
+            self.editor.set_status(t('enter_a_unique_nonempty_label_name_before_saving'))
             return
         candidate = deepcopy(self.state)
         for name, draft in self.fragments[self.profile_id].items():
@@ -285,12 +241,12 @@ class LabelsController(QtCore.QObject):
                 candidate.definitions[name].terms = draft.committed_terms()
                 candidate.definitions[name].exclusions = draft.committed_exclusions()
             except ValueError as error:
-                self.editor.status.setText(str(error))
+                self.editor.set_status(str(error))
                 return
         try:
             candidate.validate()
         except ValueError as error:
-            self.editor.status.setText(str(error))
+            self.editor.set_status(str(error))
             return
         if candidate == self.saved[self.profile_id] and not was_failed and not reconcile:
             return
@@ -315,10 +271,9 @@ class LabelsController(QtCore.QObject):
             latest, merged, error = result
             if error is not None:
                 self._save_failed = True
-                self.editor.status.setText(error)
+                self.editor.set_status(error)
                 self.window._set_status(t("operation_failed", label=t("labels"), error=error))
-                self.editor.retry.show()
-                self.editor.reload.show()
+                self.editor.show_recovery_actions(True)
                 return
             current = (self.state, self.fragments[profile_id], self.name_inputs[profile_id])
             if current != original:
@@ -345,15 +300,10 @@ class LabelsController(QtCore.QObject):
         self.saved[self.profile_id] = deepcopy(merged)
         self.window.filters.reconcile_labels(self.state.definitions, self.renames[self.profile_id])
         self.renames[self.profile_id] = {name: name for name in self.state.definitions}
-        self.editor.retry.hide()
-        self.editor.reload.hide()
+        self.editor.show_recovery_actions(False)
         self._refresh_items()
         if self.selected in merged.definitions:
-            automatic = merged.definitions[self.selected].mode == AUTOMATIC
-            with QtCore.QSignalBlocker(self.editor.mode_box):
-                self.editor.mode_box.setCurrentIndex(1 if automatic else 0)
-            self.editor.set_automatic(automatic)
-            self.editor.artwork.set_definition(merged.definitions[self.selected])
+            self.editor.refresh_definition(merged.definitions[self.selected])
         if merged != latest:
             self.window.refresh_mods(self.window._selected_mod_names())
         self._update_status()
@@ -394,6 +344,5 @@ class LabelsController(QtCore.QObject):
         self.name_inputs[self.profile_id] = {}
         self.renames[self.profile_id] = {name: name for name in self.state.definitions}
         self._rebuild(self.selected)
-        self.editor.status.setText(t('all_saved'))
-        self.editor.retry.hide()
-        self.editor.reload.hide()
+        self.editor.set_status(t('all_saved'))
+        self.editor.show_recovery_actions(False)

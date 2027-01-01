@@ -93,10 +93,12 @@ class OverlayScrollArea(QtCore.QObject):
             source.valueChanged.connect(self.schedule)
         self.sync()
 
-    def schedule(self, *_args):
+    @QtCore.Slot()
+    def schedule(self):
         if not self.timer.isActive():
             self.timer.start(tokens.IMMEDIATE_MS)
 
+    @QtCore.Slot()
     def sync(self):
         area = self.area
         if area.verticalScrollBarPolicy() != QtCore.Qt.ScrollBarAlwaysOff:

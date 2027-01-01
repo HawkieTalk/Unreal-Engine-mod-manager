@@ -8,6 +8,7 @@ from PySide6 import QtCore, QtGui, QtWidgets
 from ...i18n import t
 from ...preset_plan import PresetPlan
 from ..theme import tokens
+from .dialog_actions import plan_review_actions
 from .style_utils import apply_margins
 
 
@@ -67,10 +68,4 @@ class PresetReview(QtWidgets.QDialog):
         for row in self.review_model.headings:
             self.table.setSpan(row, 0, 1, 3)
         layout.addWidget(self.table, 1)
-        buttons = QtWidgets.QDialogButtonBox(self)
-        apply_button = buttons.addButton(t("apply_plan"), QtWidgets.QDialogButtonBox.AcceptRole)
-        apply_button.setDefault(True)
-        buttons.addButton(t("cancel_action"), QtWidgets.QDialogButtonBox.RejectRole)
-        buttons.accepted.connect(self.accept)
-        buttons.rejected.connect(self.reject)
-        layout.addWidget(buttons)
+        layout.addWidget(plan_review_actions(self))

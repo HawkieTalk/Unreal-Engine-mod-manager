@@ -17,6 +17,28 @@ def motion_for(widget):
     return None
 
 
+def paint_button_ripple(
+    painter: QtGui.QPainter,
+    rect: QtCore.QRectF,
+    origin: QtCore.QPointF,
+    progress: float,
+    span: float,
+    palette: colors.Palette,
+    surface: QtGui.QColor,
+) -> None:
+    painter.save()
+    clip = QtGui.QPainterPath()
+    clip.addRoundedRect(rect, tokens.RADIUS_MD, tokens.RADIUS_MD)
+    painter.setClipPath(clip)
+    color = QtGui.QColor(colors.button_ripple_color(palette, surface.getRgb()))
+    color.setAlphaF(tokens.BUTTON_RIPPLE_ALPHA * (1.0 - progress))
+    painter.setPen(QtCore.Qt.NoPen)
+    painter.setBrush(color)
+    radius = span * tokens.BUTTON_RIPPLE_SCALE / 2 * progress
+    painter.drawEllipse(origin, radius, radius)
+    painter.restore()
+
+
 class MotionController(QtCore.QObject):
     enabledChanged = QtCore.Signal(bool)
 
@@ -301,17 +323,8 @@ class ButtonFeedback(QtCore.QObject):
         painter.setPen(QtGui.QPen(border, tokens.BORDER_WIDTH))
         painter.drawRoundedRect(rect, tokens.RADIUS_MD, tokens.RADIUS_MD)
         if self.click_progress < 1.0:
-            painter.save()
-            clip = QtGui.QPainterPath()
-            clip.addRoundedRect(rect, tokens.RADIUS_MD, tokens.RADIUS_MD)
-            painter.setClipPath(clip)
-            radius = max(button.width(), button.height()) * tokens.BUTTON_RIPPLE_SCALE / 2
-            color = QtGui.QColor(colors.button_ripple_color(self.motion.window.theme.palette, self.surface[0]))
-            color.setAlphaF(tokens.BUTTON_RIPPLE_ALPHA * (1.0 - self.click_progress))
-            painter.setPen(QtCore.Qt.NoPen)
-            painter.setBrush(color)
-            painter.drawEllipse(self.click_origin, radius * self.click_progress, radius * self.click_progress)
-            painter.restore()
+            paint_button_ripple(painter, rect, self.click_origin, self.click_progress,
+                                max(button.width(), button.height()), self.motion.window.theme.palette, background)
         if button.property("variant") == "navigation" and button.isChecked():
             painter.setPen(QtGui.QPen(QtGui.QColor(self.motion.window.theme.palette.accent), tokens.BORDER_WIDTH))
             painter.drawLine(rect.topLeft(), rect.bottomLeft())

@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import tempfile
 import zipfile
+from dataclasses import replace
 from pathlib import Path
 from unittest.mock import Mock, patch
 
@@ -11,6 +12,7 @@ from mod_manager import storage
 from mod_manager.artwork import ARTWORK_SUFFIX, read_artwork
 from mod_manager.dragdrop import TransferredPaths
 from mod_manager.mods import discover_mods, mod_image_path
+from mod_manager.versions import list_versions
 from mod_manager.ui.image_io import image_reader, read_preview_image
 from tests.gif_fixture import GIF_BYTES
 from tests.window_fixture import WindowTestCase
@@ -199,7 +201,7 @@ class ArchiveImportGuiTests(WindowTestCase):
         dialog.browser.model.setData(dialog.browser.model.index(0, 0), QtCore.Qt.Unchecked, QtCore.Qt.CheckStateRole)
         dialog.actions.button("import").click()
         self.assertIsNone(self.window.archive_import.dialog)
-        self.assertEqual({path.name for path in self.source.iterdir()}, {"b.pak"})
+        self.assertEqual({mod.name for mod in discover_mods(self.window.cfg)}, {"b.pak"})
 
     def test_no_selection_disables_add_and_select_all_restores_it(self):
         self.window._import_paths([self.archive()])
@@ -476,8 +478,86 @@ class ArchiveImportGuiTests(WindowTestCase):
         ignored.write_bytes(b"readme")
         (self.source / "a.pak").write_bytes(b"old")
         self.window.current_mod_items = discover_mods(self.window.cfg)
-        with patch("mod_manager.ui.dialogs.prompts.choose_import_conflict", return_value="keep_both"):
-            self.window._import_paths([path, ignored])
+        self.window._import_paths([path, ignored])
         self.assertEqual((self.source / "a.pak").read_bytes(), b"old")
         self.assertEqual((self.source / "a (1).pak").read_bytes(), b"new")
         self.assertFalse((self.source / "readme.txt").exists())
+        imported = next(mod for mod in discover_mods(self.window.cfg) if mod.name == "a (1).pak")
+        self.assertEqual([version.number for version in list_versions(self.window.cfg, imported)], ["1.0.0"])
+
+    def test_regular_folder_updates_explicit_target_outside_current_page(self):
+        target = self.source / "Existing"
+        target.mkdir()
+        (target / "removed.pak").write_bytes(b"old")
+        self.window.cfg["mod_mode"] = "directories"
+        self.mods[:] = discover_mods(self.window.cfg)
+        self.window.refresh_mods()
+        self.window.current_mod_items = []
+        incoming = self.root / "Other folder"
+        (incoming / "nested").mkdir(parents=True)
+        (incoming / "nested" / "incoming.pak").write_bytes(b"new")
+
+        def choose(_parent, _cfg, plans, targets):
+            self.assertEqual([plan.name for plan in plans], ["Other folder"])
+            mod, = targets
+            self.assertEqual(mod.name, "Existing")
+            return [replace(plans[0], target=mod, version_mode="keep", version="2.0.0")]
+
+        with patch("mod_manager.ui.dialogs.prompts.choose_import_versions", side_effect=choose):
+            self.window._import_paths([incoming])
+
+        self.assertEqual((target / "nested" / "incoming.pak").read_bytes(), b"new")
+        self.assertFalse((target / "removed.pak").exists())
+        self.assertEqual((incoming / "nested" / "incoming.pak").read_bytes(), b"new")
+        existing, = discover_mods(self.window.cfg)
+        self.assertEqual([(v.number, v.active) for v in list_versions(self.window.cfg, existing)],
+                         [("2.0.0", True), ("1.0.0", False)])
+
+    def test_new_grouped_import_does_not_join_an_existing_mod_with_the_same_stem(self):
+        self.window.cfg["mod_group_extensions"] = ".pak,.utoc"
+        (self.source / "shared.pak").write_bytes(b"old")
+        incoming = self.root / "shared.utoc"
+        incoming.write_bytes(b"new")
+
+        self.window._import_paths([incoming])
+
+        self.assertEqual((self.source / "shared.pak").read_bytes(), b"old")
+        self.assertEqual((self.source / "shared (1).utoc").read_bytes(), b"new")
+        self.assertEqual({mod.name for mod in discover_mods(self.window.cfg)}, {"shared.pak", "shared (1).utoc"})
+
+    def test_new_version_failure_rolls_back_folder_and_its_registry(self):
+        self.window.cfg["mod_mode"] = "directories"
+        incoming = self.root / "Folder"
+        incoming.mkdir()
+        (incoming / "mod.pak").write_bytes(b"mod")
+        existing_labels = self.root / "labels.json"
+        existing_labels.write_text('{"older.pak": "misc"}', encoding="utf-8")
+        original = existing_labels.read_bytes()
+
+        with patch("mod_manager.versions.register_new_version", side_effect=OSError("catalog is read-only")):
+            self.window._import_paths([incoming])
+
+        self.assertFalse((self.source / "Folder").exists())
+        self.assertEqual(list((self.root / "profiles").glob("*-imports.json")), [])
+        self.assertEqual(existing_labels.read_bytes(), original)
+        self.assertEqual((incoming / "mod.pak").read_bytes(), b"mod")
+
+    def test_archive_version_draft_survives_cancelled_destination_review(self):
+        path = self.archive()
+        self.window._import_paths([path])
+        dialog = self.window.archive_import.dialog
+
+        def choose(_parent, _cfg, plans, _targets):
+            self.assertEqual([plan.version for plan in plans], ["1.0.0"])
+            return [replace(plans[0], version="1.5.0")]
+
+        with patch("mod_manager.ui.dialogs.prompts.choose_import_versions", side_effect=choose), patch(
+            "mod_manager.ui.dialogs.prompts.review_plan", return_value=False
+        ):
+            dialog.actions.button("import").click()
+
+        self.assertIs(self.window.archive_import.dialog, dialog)
+        self.assertEqual(list(self.source.iterdir()), [])
+        dialog.actions.button("import").click()
+        imported, = discover_mods(self.window.cfg)
+        self.assertEqual([version.number for version in list_versions(self.window.cfg, imported)], ["1.5.0"])

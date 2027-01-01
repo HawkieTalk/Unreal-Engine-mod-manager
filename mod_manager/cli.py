@@ -181,7 +181,7 @@ def _run_trash(args: argparse.Namespace, cfg: dict) -> int:
     entries = list_entries(cfg)
     if args.trash_cmd == "list":
         for entry in entries:
-            print(f"{entry.identifier} | {entry.name} | {entry.data['profile_name']} | {entry.data['expires_at']}"
+            print(f"{entry.identifier} | {entry.display_name} | {entry.data['profile_name']} | {entry.data['expires_at']}"
                   + (" | incomplete" if entry.missing else ""))
         if not entries:
             print("The trash is empty.")

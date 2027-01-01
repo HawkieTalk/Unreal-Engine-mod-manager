@@ -9,14 +9,16 @@ from tests.cli_support import CliEnvironment
 from mod_manager import storage
 from mod_manager.artwork import ARTWORK_SUFFIX, read_artwork
 from mod_manager.import_registry import directory_mods, register_directory_mod
+from mod_manager.imports import PlannedMod
 from mod_manager.labels import LabelDefinition, LabelState
 from mod_manager.mods import append_mod_image, discover_mods, import_mod_image, mod_image_path, mod_image_paths
 from mod_manager.mods import change_mods
 from mod_manager.renames import rename_mod
 from mod_manager.storage_policy import storage_policy
 from mod_manager.trash import (
-    TRASH_DIRECTORY, delete_entry, list_entries, preview_path, purge_entries, restore_entry, trash_mod,
+    TRASH_DIRECTORY, delete_entry, list_entries, preview_path, purge_entries, restore_entry, trash_mod, trash_version,
 )
+from mod_manager.versions import activate_version, list_versions, set_version_status, update_mod_version
 
 
 class TrashTests(CliEnvironment, unittest.TestCase):
@@ -37,6 +39,79 @@ class TrashTests(CliEnvironment, unittest.TestCase):
 
     def mods(self):
         return discover_mods(self.cfg)
+
+    def _publish_revision(self, number: str, mode: str = "keep"):
+        mod, = self.mods()
+        incoming = self.root / "different-name.pak"
+        incoming.write_text(number, encoding="utf-8")
+        plan = PlannedMod(incoming.name, ((incoming, Path(incoming.name)),), False)
+        update_mod_version(self.cfg, mod, plan, number, mode)
+        return self.mods()[0]
+
+    def test_inactive_version_round_trip_preserves_status_and_current_payload(self):
+        self.add_mods("sample.pak")
+        mod, = self.mods()
+        legacy, = list_versions(self.cfg, mod)
+        set_version_status(self.cfg, mod, legacy.id, "crashes")
+        mod = self._publish_revision("1.1.0")
+        active, inactive = list_versions(self.cfg, mod)
+        with self.assertRaises(ValueError):
+            trash_version(self.cfg, mod, active.id, self.now)
+        trash_version(self.cfg, mod, inactive.id, self.now)
+        entry, = list_entries(self.cfg)
+        self.assertTrue(entry.is_mod_version)
+        self.assertEqual(entry.display_name, "sample.pak · v1.0.0")
+        self.assertEqual(list_versions(self.cfg, mod), (active,))
+        restore_entry(self.cfg, entry)
+        self.assertEqual(list_versions(self.cfg, mod), (active, inactive))
+        self.assertEqual(mod.src.read_text(encoding="utf-8"), "1.1.0")
+        self.assertEqual(list_entries(self.cfg), [])
+
+    def test_replace_version_can_be_restored_after_whole_mod_restore_under_new_name(self):
+        self.add_mods("sample.pak")
+        mod = self._publish_revision("2.0.0", "replace")
+        previous, = list_entries(self.cfg)
+        self.assertTrue(previous.is_mod_version)
+        trash_mod(self.cfg, mod, self.now)
+        with self.assertRaisesRegex(ValueError, "Restore the original mod"):
+            restore_entry(self.cfg, previous)
+        whole_mod = next(entry for entry in list_entries(self.cfg) if not entry.is_mod_version)
+        restore_entry(self.cfg, whole_mod, "renamed.pak")
+        mod, = self.mods()
+        restore_entry(self.cfg, previous)
+        active, inactive = list_versions(self.cfg, mod)
+        self.assertTrue(active.active)
+        self.assertFalse(inactive.active)
+        activate_version(self.cfg, mod, inactive.id)
+        self.assertEqual(mod.src.read_text(encoding="utf-8"), "sample.pak")
+        self.assertFalse((self.source / "sample.pak").exists())
+
+    def test_whole_mod_trash_carries_inactive_version_payloads(self):
+        self.add_mods("sample.pak")
+        mod = self._publish_revision("1.1.0")
+        versions = list_versions(self.cfg, mod)
+        trash_mod(self.cfg, mod, self.now)
+        self.assertEqual(self.mods(), [])
+        whole_mod, = list_entries(self.cfg)
+        restore_entry(self.cfg, whole_mod, "restored.pak")
+        restored, = self.mods()
+        self.assertEqual(list_versions(self.cfg, restored), versions)
+        inactive = next(version for version in versions if not version.active)
+        activate_version(self.cfg, restored, inactive.id)
+        self.assertEqual(restored.src.read_text(encoding="utf-8"), "sample.pak")
+
+    def test_inactive_trash_catalog_failure_restores_the_archived_payload(self):
+        self.add_mods("sample.pak")
+        mod = self._publish_revision("1.1.0")
+        before = list_versions(self.cfg, mod)
+        inactive = next(version for version in before if not version.active)
+        with patch("mod_manager.trash.remove_inactive_version", side_effect=PermissionError("catalog locked")):
+            with self.assertRaises(PermissionError):
+                trash_version(self.cfg, mod, inactive.id, self.now)
+        self.assertEqual(list_versions(self.cfg, mod), before)
+        self.assertEqual(list_entries(self.cfg), [])
+        activate_version(self.cfg, mod, inactive.id)
+        self.assertEqual(mod.src.read_text(encoding="utf-8"), "sample.pak")
 
     def test_active_copy_round_trip_preserves_payload_artwork_and_metadata(self):
         self.add_mods("sample.pak")

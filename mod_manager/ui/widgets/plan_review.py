@@ -2,8 +2,8 @@ from __future__ import annotations
 
 from PySide6 import QtCore, QtGui, QtWidgets
 
-from ...i18n import t
 from ..theme import tokens
+from .dialog_actions import plan_review_actions
 from .style_utils import apply_margins
 
 
@@ -47,10 +47,4 @@ class PlanReview(QtWidgets.QDialog):
         self.tree = PlanTree(self)
         self.tree.set_rows(rows)
         layout.addWidget(self.tree, 1)
-        buttons = QtWidgets.QDialogButtonBox(self)
-        apply = buttons.addButton(t("apply_plan"), QtWidgets.QDialogButtonBox.AcceptRole)
-        buttons.addButton(t("cancel_action"), QtWidgets.QDialogButtonBox.RejectRole)
-        apply.setDefault(True)
-        buttons.accepted.connect(self.accept)
-        buttons.rejected.connect(self.reject)
-        layout.addWidget(buttons)
+        layout.addWidget(plan_review_actions(self))

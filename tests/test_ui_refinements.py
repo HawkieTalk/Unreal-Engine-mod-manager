@@ -1,9 +1,12 @@
 from __future__ import annotations
 
+import gc
 from dataclasses import replace
 from unittest.mock import patch
+from weakref import ref
 
 from PySide6 import QtCore, QtGui, QtTest, QtWidgets
+from shiboken6 import isValid
 
 from mod_manager.models import OperationItem, OperationResult
 from mod_manager.progress import mod_activity
@@ -185,6 +188,42 @@ class UiRefinementTests(WindowTestCase):
         self.assertEqual(bars.vertical.expansion, 0.0)
         self.assertEqual(area.viewport().geometry(), original)
         area.hide()
+
+    def test_combo_popup_overlay_survives_repolish_and_releases_with_the_popup(self):
+        from tests.qt_support import dispose
+
+        self.show_window()
+        combo = QtWidgets.QComboBox(self.window)
+        combo.addItems([f"Choice {index}" for index in range(100)])
+        combo.show()
+        combo.showPopup()
+        self.qt_app.processEvents()
+        overlay = ref(combo.view()._overlay_scrollbars)
+        overlay_id = id(overlay())
+        combo.hidePopup()
+        errors = []
+        try:
+            with patch("sys.excepthook", side_effect=lambda _kind, error, _trace: errors.append(error)):
+                gc.collect()
+                self.window.cfg.update(gui_theme="dark", gui_font_size=14)
+                self.window._refresh_theme()
+                combo.showPopup()
+                for _step in range(3):
+                    self.qt_app.processEvents()
+            self.assertEqual(errors, [])
+            self.assertIsNotNone(overlay())
+            self.assertIs(combo.view()._overlay_scrollbars, overlay())
+            source = combo.view().verticalScrollBar()
+            self.assertGreater(source.maximum(), 0)
+            source.setValue(source.maximum())
+            self.assertEqual(overlay().vertical.value(), source.value())
+        finally:
+            combo.hidePopup()
+            dispose(combo)
+        gc.collect()
+        remaining = overlay()
+        self.assertTrue(remaining is None or not isValid(remaining))
+        self.assertNotIn(overlay_id, self.window.interaction.overlays)
 
     def test_nonblocking_multi_mod_completion_removes_detail_cover_without_reselection(self):
         self.show_window()

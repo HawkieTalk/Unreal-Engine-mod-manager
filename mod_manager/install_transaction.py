@@ -156,6 +156,12 @@ class _Deployment:
         self.backups = []
         self.created = {}
 
+    def move(self, source: Path, destination: Path) -> None:
+        _move_no_replace(source, destination)
+
+    def create_directory(self, directory: Path) -> None:
+        directory.mkdir()
+
     def check_parents(self, item: InstallMember) -> None:
         self.check_workspace()
         for path, expected in item.parents:
@@ -178,7 +184,7 @@ class _Deployment:
         if path_token(destination) != token or token[2] == "dir" and tree_token(destination) != tree:
             raise FileExistsError(TARGET_EXISTS.format(destination))
         backup = self.workspace / f"backup-{len(self.backups)}"
-        _move_no_replace(destination, backup)
+        self.move(destination, backup)
         self.backups.append((destination, backup, parents))
         if not _same_moved_path(token, path_token(backup)) or token[2] == "dir" and tree_token(backup) != tree:
             raise FileExistsError(TARGET_EXISTS.format(destination))
@@ -306,7 +312,7 @@ def _install(
         ):
             raise _changed(item.file)
         if current is None:
-            destination.mkdir()
+            transaction.create_directory(destination)
             identity = directory_identity(path_token(destination))
             if identity is None:
                 raise _changed(item.file)
@@ -329,7 +335,7 @@ def _install(
             raise _changed(item.file)
         tree = tree_token(staged) if token[2] == "dir" else ()
         parents = directory_chain(root, destination.parent)
-        _move_no_replace(staged, destination)
+        transaction.move(staged, destination)
         transaction.published.append((destination, staged, token, tree, parents))
         final_token = path_token(destination)
         if not _same_moved_path(token, final_token):
@@ -372,7 +378,9 @@ def _run(
     failure_action = "installed" if installing else "uninstalled"
     configured = profile_config()
     cfg = configured if configured is not None else mod.deployment_config or {}
-    with deployment_lock, storage_policy(config=cfg):
+    from .versions import version_lock
+
+    with version_lock(cfg), storage_policy(config=cfg):
         transaction = prepared.transaction if prepared is not None else None
         retain_workspace = False
         try:

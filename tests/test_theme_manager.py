@@ -2,14 +2,15 @@ from __future__ import annotations
 
 import os
 import unittest
+from unittest.mock import patch
 
 from tests.qt_support import qt_app, qt_available
 
 if qt_available():
-    from PySide6 import QtGui
+    from PySide6 import QtCore, QtGui, QtWidgets
 
     from mod_manager.ui import apply_ui_scale
-    from mod_manager.ui.theme import accent, colors
+    from mod_manager.ui.theme import accent, colors, tokens
     from mod_manager.ui.theme.manager import ThemeManager, build_font, custom_accent, custom_text
 
 
@@ -55,6 +56,25 @@ class ThemeManagerTest(unittest.TestCase):
         manager.changed.connect(lambda: seen.append(True))
         manager.apply()
         self.assertEqual(len(seen), 1)
+
+    def test_scrollbar_handle_uses_its_own_minimum_length_in_both_orientations(self):
+        minimum = 36
+        with patch.object(tokens, "SCROLLBAR_MIN_HANDLE", minimum):
+            ThemeManager(base_cfg(gui_theme="light")).apply()
+        for orientation in (QtCore.Qt.Vertical, QtCore.Qt.Horizontal):
+            with self.subTest(orientation=orientation):
+                scrollbar = QtWidgets.QScrollBar(orientation)
+                scrollbar.resize(100, 100)
+                scrollbar.setRange(0, 1000)
+                scrollbar.setPageStep(1)
+                scrollbar.ensurePolished()
+                option = QtWidgets.QStyleOptionSlider()
+                scrollbar.initStyleOption(option)
+                rect = scrollbar.style().subControlRect(
+                    QtWidgets.QStyle.CC_ScrollBar, option, QtWidgets.QStyle.SC_ScrollBarSlider, scrollbar
+                )
+                length = rect.height() if orientation == QtCore.Qt.Vertical else rect.width()
+                self.assertEqual(length, minimum)
 
     def test_fixed_mode_writes_theme_colors_into_the_qt_palette(self):
         manager = ThemeManager(base_cfg(gui_theme="dark"))

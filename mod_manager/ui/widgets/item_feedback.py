@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from PySide6 import QtCore, QtGui, QtWidgets
 
-from ..motion import motion_for
+from ..motion import motion_for, paint_button_ripple
 from ..theme import colors, tokens
 from .operation_feedback import paint_operation
 
@@ -203,15 +203,7 @@ def paint_item_button(painter, option, index, active=False):
     painter.setPen(QtGui.QPen(surface[1], tokens.BORDER_WIDTH))
     painter.drawRoundedRect(rect, tokens.RADIUS_MD, tokens.RADIUS_MD)
     if feedback and feedback.click_index == index and feedback.click_progress < 1.0:
-        painter.save()
-        clip = QtGui.QPainterPath()
-        clip.addRoundedRect(rect, tokens.RADIUS_MD, tokens.RADIUS_MD)
-        painter.setClipPath(clip)
-        color = QtGui.QColor(colors.button_ripple_color(palette, surface[0].getRgb()))
-        color.setAlphaF(tokens.BUTTON_RIPPLE_ALPHA * (1.0 - feedback.click_progress))
-        painter.setBrush(color)
-        painter.setPen(QtCore.Qt.NoPen)
-        radius = max(rect.width(), rect.height()) * tokens.BUTTON_RIPPLE_SCALE * feedback.click_progress / 2
-        painter.drawEllipse(QtCore.QPointF(option.rect.topLeft()) + feedback.click_origin, radius, radius)
-        painter.restore()
+        origin = QtCore.QPointF(option.rect.topLeft()) + feedback.click_origin
+        paint_button_ripple(painter, rect, origin, feedback.click_progress,
+                            max(rect.width(), rect.height()), palette, surface[0])
     painter.restore()

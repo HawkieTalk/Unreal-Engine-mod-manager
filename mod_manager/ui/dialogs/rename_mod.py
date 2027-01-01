@@ -2,12 +2,13 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from PySide6 import QtCore, QtWidgets
+from PySide6 import QtWidgets
 
 from ...i18n import t
 from ...renames import validate_name
 from ..theme import tokens
 from ..widgets.buttons import text_button
+from ..widgets.dialog_actions import trailing_dialog_actions
 from ..widgets.style_utils import apply_margins, set_variant
 
 
@@ -32,17 +33,13 @@ class RenameModDialog(QtWidgets.QDialog):
         row.addWidget(self.name_edit, 1)
         if self.suffix:
             row.addWidget(QtWidgets.QLabel(self.suffix, self))
-        actions = apply_margins(QtWidgets.QHBoxLayout(), margins=None, spacing=tokens.SPACE_SM)
-        actions.addStretch()
-        actions.addWidget(self.save_button)
-        actions.addWidget(self.cancel_button)
         layout = apply_margins(QtWidgets.QVBoxLayout(self), margins=tokens.PAGE_MARGIN, spacing=tokens.SPACE_LG)
         label = QtWidgets.QLabel(t("rename_new_name"), self)
         label.setBuddy(self.name_edit)
         layout.addWidget(label)
         layout.addLayout(row)
         layout.addWidget(self.status)
-        layout.addLayout(actions)
+        layout.addLayout(trailing_dialog_actions(self.save_button, self.cancel_button))
         self.name_edit.setFocus()
 
     @property

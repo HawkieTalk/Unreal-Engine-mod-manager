@@ -6,6 +6,7 @@ from ...i18n import t
 from ...install_conflicts import InstallConflict
 from ..theme import tokens
 from ..widgets.buttons import text_button
+from ..widgets.dialog_actions import trailing_dialog_actions
 from ..widgets.style_utils import apply_margins
 
 
@@ -35,16 +36,14 @@ class InstallConflictDialog(QtWidgets.QDialog):
         if not conflict.replaceable:
             layout.addWidget(_text(t("install_conflict_replace_unavailable")))
 
-        actions = apply_margins(QtWidgets.QHBoxLayout(), margins=None, spacing=tokens.SPACE_SM)
-        actions.addStretch()
+        actions = []
         if conflict.replaceable:
-            actions.addWidget(text_button(
+            actions.append(text_button(
                 t("replace"), t("install_conflict_replace_help"), lambda: self._choose("replace"),
             ))
-        actions.addWidget(text_button(t("skip"), t("install_conflict_skip_help"), lambda: self._choose("skip")))
+        skip = text_button(t("skip"), t("install_conflict_skip_help"), lambda: self._choose("skip"))
         cancel = text_button(t("cancel"), t("install_conflict_cancel_help"), self.reject)
-        actions.addWidget(cancel)
-        layout.addLayout(actions)
+        layout.addLayout(trailing_dialog_actions(*actions, skip, cancel))
         cancel.setDefault(True)
         cancel.setFocus()
 

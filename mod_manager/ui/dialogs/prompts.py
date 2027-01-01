@@ -46,6 +46,16 @@ def review_plan(parent, title: str, rows, summary: str = "") -> bool:
         dialog.deleteLater()
 
 
+def choose_import_versions(parent, cfg, plans, targets):
+    from .import_version_options import ImportVersionOptionsDialog
+
+    dialog = ImportVersionOptionsDialog(parent, cfg, plans, targets)
+    try:
+        return dialog.plans if dialog.exec() == QtWidgets.QDialog.Accepted else None
+    finally:
+        dialog.deleteLater()
+
+
 def show_error(parent, title: str, message: str) -> None:
     QtWidgets.QMessageBox.critical(parent, title, message)
 

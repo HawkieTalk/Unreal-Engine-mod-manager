@@ -11,10 +11,14 @@ from tests.cli_support import CliEnvironment
 from tests.gui_background import inline_background
 from tests.qt_support import dispose, qt_app
 from mod_manager import storage
-from mod_manager.imports import set_archive_root
+from mod_manager.imports import PlannedMod, set_archive_root
+from mod_manager.i18n import t
 from mod_manager.labels import LabelDefinition, LabelState
+from mod_manager.mods import discover_mods
 from mod_manager.storage_policy import storage_policy
 from mod_manager.trash import list_entries
+from mod_manager.ui.widgets.detail_versions import DetailVersionsWidget
+from mod_manager.versions import list_versions, update_mod_version
 
 
 class TrashGuiTests(CliEnvironment, unittest.TestCase):
@@ -161,6 +165,59 @@ class TrashGuiTests(CliEnvironment, unittest.TestCase):
     def select_mod(self):
         self.window._select_mod_names(["sample.pak"])
 
+    def test_details_switch_and_trash_restore_keep_the_selected_version_active(self):
+        def details():
+            layout = self.window.detail_layout
+            return next(widget for index in range(layout.count())
+                        if isinstance(widget := layout.itemAt(index).widget(), DetailVersionsWidget))
+
+        self.window.show()
+        self.select_mod()
+        widget = details()
+        self.assertEqual(widget.version_button.text(), "v1.0.0")
+        self.assertFalse(widget.version_button.isEnabled())
+        self.assertTrue(widget.status.isEnabled())
+
+        incoming = self.root / "new-name.pak"
+        incoming.write_bytes(b"new content")
+        plan = PlannedMod(incoming.name, ((incoming, Path(incoming.name)),), False)
+        mod, = discover_mods(self.cfg)
+        update_mod_version(self.cfg, mod, plan, "1.1.0", "keep")
+        self.window.refresh_all()
+        self.select_mod()
+
+        widget = details()
+        self.assertTrue(widget.version_button.isEnabled())
+        widget.version_button.click()
+        menu = widget.version_menu
+        self.assertTrue(menu.isVisible())
+        previous = next(action for action in menu.actions() if action.text() == "v1.0.0")
+        QtTest.QTest.mouseClick(menu, QtCore.Qt.LeftButton, pos=menu.actionGeometry(previous).center())
+        self.assertEqual(mod.src.read_bytes(), b"sample.pak")
+        self.assertEqual(self.window._selected_mod_names(), ["sample.pak"])
+
+        self.app.processEvents()
+        widget = details()
+        self.assertEqual(widget.version_button.text(), "v1.0.0",
+                         (widget.width(), widget.version_button.width(), widget.version_button.sizeHint().width()))
+        widget.version_button.click()
+        management = next(action.menu() for action in widget.version_menu.actions() if action.menu())
+        inactive = next(action.menu() for action in management.actions() if action.text() == "v1.1.0")
+        trash = next(action for action in inactive.actions() if action.text() == t("version_trash"))
+        with patch("mod_manager.ui.dialogs.prompts.ask_yes_no", return_value=True):
+            trash.trigger()
+        self.assertFalse(details().version_button.isEnabled())
+        self.window._navigate("trash")
+        view = self.window.trash.view
+        self.assertEqual(view.model.index(0, 0).data(), "sample.pak · v1.1.0")
+        view.table.selectRow(0)
+        view.toolbar.button("restore").click()
+        self.assertEqual(view.model.rowCount(), 0)
+        versions = list_versions(self.cfg, mod)
+        self.assertEqual([(version.number, version.active) for version in versions],
+                         [("1.1.0", False), ("1.0.0", True)])
+        self.assertEqual(mod.src.read_bytes(), b"sample.pak")
+
     def test_delete_and_restore_buttons_preserve_real_data_and_metadata(self):
         with storage_policy(config=self.cfg):
             storage.save_label_state(LabelState({"Synthetic": LabelDefinition()}, {"sample.pak": ["Synthetic"]}))
@@ -231,7 +288,9 @@ class TrashGuiTests(CliEnvironment, unittest.TestCase):
         tree.tree.setCurrentIndex(branch.index())
         tree.apply.click()
         self.assertEqual(browser.archive.import_root, Path("wrapper/data"))
-        self.window.archive_import.commit()
+        with patch("mod_manager.ui.dialogs.prompts.choose_import_versions",
+                   side_effect=lambda _parent, _cfg, plans, _targets: plans):
+            self.window.archive_import.commit()
         self.assertEqual((self.source / "Pack/sub/mod.pak").read_bytes(), b"payload")
         self.assertFalse((self.source / "Pack/wrapper").exists())
 

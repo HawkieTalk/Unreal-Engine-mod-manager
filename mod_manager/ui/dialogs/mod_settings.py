@@ -15,6 +15,7 @@ from ...settings_schema import (
 from ..theme import tokens
 from ..widgets.buttons import text_button
 from ..widgets.covered_panel import CoveredPanel
+from ..widgets.dialog_actions import trailing_dialog_actions
 from ..widgets.form import FormBuilder
 from ..widgets.mod_file_selection import ModFileSelection
 from ..widgets.segmented_control import SegmentedControl
@@ -76,10 +77,6 @@ class ModSettingsDialog(QtWidgets.QDialog):
         self.save_button.setDefault(self._may_save)
         set_variant(self.save_button, "primary")
         cancel = text_button(t("cancel"), t("cancel"), self.reject)
-        actions = apply_margins(QtWidgets.QHBoxLayout(), margins=None, spacing=tokens.SPACE_SM)
-        actions.addStretch()
-        actions.addWidget(self.save_button)
-        actions.addWidget(cancel)
 
         layout = apply_margins(QtWidgets.QVBoxLayout(self), margins=tokens.PAGE_MARGIN, spacing=tokens.SPACE_MD)
         layout.addWidget(self.mode_control)
@@ -89,7 +86,7 @@ class ModSettingsDialog(QtWidgets.QDialog):
             layout.addWidget(self.file_selection, 1)
         layout.addWidget(self._validation_message)
         layout.addStretch()
-        layout.addLayout(actions)
+        layout.addLayout(trailing_dialog_actions(self.save_button, cancel))
         initial_mode = current.mode if self._locked or self._source_is_folder else "custom"
         self._set_mode(initial_mode)
 
