@@ -7,7 +7,9 @@ A symlink-based mod manager for Unreal Engine games and most other engines, supp
 
 ---
 
-![Mod Manager interface](assets/interface.png)
+![Installing a mod in Library tile view](assets/mod-installation.gif)
+
+![Install conflict dialog for an existing destination file](assets/mod-installation-conflict.png)
 
 ---
 
