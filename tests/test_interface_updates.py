@@ -6,13 +6,34 @@ from PySide6 import QtCore, QtTest, QtWidgets
 
 from mod_manager.models import ModFile
 from mod_manager.preset_plan import PresetChange, PresetPlan, plan_presets
-from mod_manager.ui.widgets.plan_review import PlanTree
+from mod_manager.ui.widgets.plan_review import PlanReview, PlanTree
 from mod_manager.ui.widgets.preset_review import PresetReview
 from tests.qt_support import dispose
 from tests.window_fixture import WindowTestCase, mod_item
 
 
 class InterfaceUpdatesTests(WindowTestCase):
+    def test_plan_reviews_default_to_apply_and_keep_cancel_available(self):
+        create_dialogs = (
+            lambda: PlanReview(self.window, "Review", ()),
+            lambda: PresetReview(self.window, PresetPlan((), (), ())),
+        )
+        for create_dialog in create_dialogs:
+            dialog = create_dialog()
+            try:
+                with self.subTest(dialog=type(dialog).__name__):
+                    buttons = dialog.findChild(QtWidgets.QDialogButtonBox)
+                    roles = {buttons.buttonRole(button): button for button in buttons.buttons()}
+                    apply = roles[QtWidgets.QDialogButtonBox.AcceptRole]
+                    cancel = roles[QtWidgets.QDialogButtonBox.RejectRole]
+                    self.assertTrue(apply.isDefault())
+                    apply.click()
+                    self.assertEqual(dialog.result(), QtWidgets.QDialog.Accepted)
+                    cancel.click()
+                    self.assertEqual(dialog.result(), QtWidgets.QDialog.Rejected)
+            finally:
+                dispose(dialog)
+
     def test_preset_review_has_action_tables_without_preset_names_and_one_scroll(self):
         first = mod_item("Combat.pak", installed=True)
         second = mod_item("Textures.pak")

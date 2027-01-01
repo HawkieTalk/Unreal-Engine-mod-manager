@@ -83,6 +83,23 @@ class ArchiveImportTests(unittest.TestCase):
                 self.assertEqual((destination / expected).read_bytes(), b"pak payload")
                 self.assertEqual(len(discover_mods(cfg)), 1)
 
+    def test_archive_version_suggestions_follow_combined_and_separate_units(self):
+        combined = self.prepare(self.archive({"mod.pak": b"pak"}, name="Combined v3.4.5.zip"))
+        combined_plan, = create_plans([combined], lambda _name: "skip")
+        self.assertEqual(combined_plan.suggested_version, "3.4.5")
+
+        separate = self.prepare(self.archive({
+            "folder/Mod v2.1.0.pak": b"one", "other/Plain.pak": b"two",
+        }, name="Bundle v8.0.0.zip"), archive_import_mode="separate", mod_mode="directories")
+        separate_plans = create_plans([separate], lambda _name: "skip")
+        self.assertTrue(separate_plans[0].is_directory)
+        self.assertEqual([plan.suggested_version for plan in separate_plans], ["2.1.0", None])
+
+        single = self.prepare(self.archive({"folder/Plain.pak": b"one"}, name="Solo v4.5.6.zip"),
+                              archive_import_mode="separate")
+        single_plan, = create_plans([single], lambda _name: "skip")
+        self.assertEqual(single_plan.suggested_version, "4.5.6")
+
     def test_groups_are_one_option_and_do_not_merge_different_folders(self):
         archive = self.prepare(self.archive({
             "A/mod.pak": b"A", "A/mod.utoc": b"utoc", "A/mod.ucas": b"ucas", "B/mod.pak": b"B",

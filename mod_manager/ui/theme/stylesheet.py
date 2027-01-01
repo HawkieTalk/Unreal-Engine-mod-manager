@@ -13,7 +13,7 @@ def build_stylesheet(palette: Palette) -> str:
         QWidget {{ selection-background-color: {palette.accent_fill}; selection-color: {palette.fg}; }}
         QLabel {{ color: {palette.fg}; background: transparent; }}
         QLabel[variant="muted"], QLabel[variant="sectionTitle"] {{ color: {palette.muted}; }}
-        QLabel[variant="heading"] {{ font-weight: 600; }}
+        QLabel[variant="heading"] {{ font-weight: {tokens.FONT_WEIGHT_SEMIBOLD}; }}
         QFrame[variant="sidebar"] {{ background: {palette.alt_panel}; border: none; border-right: {tokens.BORDER_WIDTH}px solid {palette.border}; }}
         QWidget[variant="panel"] {{ background: {palette.panel}; }}
         QPushButton, QToolButton {{
@@ -30,7 +30,7 @@ def build_stylesheet(palette: Palette) -> str:
         QPushButton[variant="primary"]:disabled {{ background: {palette.button_disabled}; color: {palette.muted}; border-color: {palette.border}; }}
         QPushButton[variant="navigation"] {{ text-align: left; background: transparent; border-color: transparent; }}
         QPushButton[variant="navigation"]:hover {{ background: {palette.button_hover}; }}
-        QPushButton[variant="navigation"]:checked {{ background: {palette.accent_fill}; border-left-color: {palette.accent}; font-weight: 600; }}
+        QPushButton[variant="navigation"]:checked {{ background: {palette.accent_fill}; border-left-color: {palette.accent}; font-weight: {tokens.FONT_WEIGHT_SEMIBOLD}; }}
         QPushButton[variant="navigation"]:focus {{ border-color: {palette.accent}; }}
         QPushButton[variant="navigation"][compact="true"] {{ text-align: center; padding: {tokens.SPACE_SM}px; }}
         QFrame[variant="segmentedControl"] {{ background: {palette.alt_panel}; border: {tokens.BORDER_WIDTH}px solid {palette.border}; border-radius: {tokens.RADIUS_MD}px; }}
@@ -70,7 +70,7 @@ def build_stylesheet(palette: Palette) -> str:
         QTableView::item:selected, QListWidget::item:selected {{ background-color: {palette.accent_fill}; color: {palette.fg}; border: {tokens.BORDER_WIDTH}px solid transparent; outline: none; }}
         QTableView::item:focus, QListWidget::item:focus {{ border: {tokens.BORDER_WIDTH}px solid {palette.accent_border}; }}
         QHeaderView::section {{
-            background: {palette.alt_panel}; color: {palette.muted}; font-weight: 600; border: none;
+            background: {palette.alt_panel}; color: {palette.muted}; font-weight: {tokens.FONT_WEIGHT_SEMIBOLD}; border: none;
             border-bottom: {tokens.BORDER_WIDTH}px solid {palette.border}; padding: {tokens.SPACE_LG}px;
         }}
         QTableCornerButton::section {{ background: {palette.alt_panel}; border: none; }}
@@ -85,7 +85,7 @@ def build_stylesheet(palette: Palette) -> str:
         QSplitter::handle {{ background: {palette.border}; }}
         QScrollBar:vertical {{ background: {palette.bg}; width: {tokens.SCROLLBAR_WIDTH}px; margin: 0; }}
         QScrollBar:horizontal {{ background: {palette.bg}; height: {tokens.SCROLLBAR_WIDTH}px; margin: 0; }}
-        QScrollBar::handle {{ background: {palette.field_border}; border-radius: {tokens.RADIUS_SM}px; min-width: {tokens.SPACE_3XL}px; min-height: {tokens.SPACE_3XL}px; }}
+        QScrollBar::handle {{ background: {palette.field_border}; border-radius: {tokens.RADIUS_SM}px; min-width: {tokens.SCROLLBAR_MIN_HANDLE}px; min-height: {tokens.SCROLLBAR_MIN_HANDLE}px; }}
         QScrollBar::handle:hover {{ background: {palette.muted}; }}
         QScrollBar::add-line, QScrollBar::sub-line {{ width: 0; height: 0; }}
         QScrollBar::add-page, QScrollBar::sub-page {{ background: transparent; }}

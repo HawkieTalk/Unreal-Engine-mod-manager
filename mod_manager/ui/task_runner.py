@@ -28,6 +28,7 @@ class QueuedAction:
     blocking: bool
     barrier: bool
     prepare: Callable | None
+    on_error: Callable[[Exception], None]
 
 
 class TaskRunner(QtCore.QObject):
@@ -87,12 +88,14 @@ class TaskRunner(QtCore.QObject):
 
     def run(self, label: str, worker: Callable, done: Callable | None = None, file_key: str = GLOBAL_KEY,
             *, config: dict | None = None, mod_names=(), preset_names=(), blocking: bool = True,
-            barrier: bool = False, prepare: Callable | None = None, front: bool = False) -> None:
+            barrier: bool = False, prepare: Callable | None = None, front: bool = False,
+            on_error: Callable[[Exception], None] | None = None) -> None:
         if self._closed:
             return
         self._generation += 1
         command = QueuedAction(self._generation, label, worker, done, deepcopy(config),
-                               tuple(mod_names), tuple(preset_names), blocking, barrier, prepare)
+                               tuple(mod_names), tuple(preset_names), blocking, barrier, prepare,
+                               on_error or self._report_error)
         if front:
             self._queue.appendleft(command)
         else:
@@ -112,8 +115,11 @@ class TaskRunner(QtCore.QObject):
         try:
             accepted = command.prepare is None or command.prepare() is not False
         except Exception as error:
-            self.failed.emit(str(error))
-            accepted = False
+            try:
+                command.on_error(error)
+            finally:
+                self._finish(command)
+            return
         if not accepted:
             self._finish(command)
             return
@@ -130,13 +136,16 @@ class TaskRunner(QtCore.QObject):
             self._drain_progress()
             try:
                 if error is not None:
-                    self.failed.emit(str(error))
+                    command.on_error(error)
                 elif command.done:
                     command.done(result)
             finally:
                 self._finish(command)
 
         self.background(work, callback, "operations")
+
+    def _report_error(self, error: Exception) -> None:
+        self.failed.emit(str(error))
 
     def _finish(self, command) -> None:
         self.commandFinished.emit(command)

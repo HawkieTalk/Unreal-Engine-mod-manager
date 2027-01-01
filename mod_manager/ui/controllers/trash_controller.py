@@ -8,22 +8,20 @@ from ...i18n import t
 from ...models import OperationItem, OperationResult
 from ...trash import list_entries, purge_entries, restore_conflicts, restore_entry, trash_mods
 from ..dialogs import prompts
+from ..pages.trash import TrashPage
 from ..theme import tokens
-from ..widgets.trash_view import TrashView
 from .trash_context_menu import TrashContextMenu
-from ..widgets.workspace import WorkspacePage
 
 
 class TrashController(QtCore.QObject):
     def __init__(self, window):
         super().__init__(window)
         self.window = window
-        self.page = WorkspacePage(t("trash"), t("trash_help"))
-        self.view = TrashView(self.page, window.cfg, window.runner)
+        self.page = TrashPage(window.cfg, window.runner)
+        self.view = self.page.view
         self.context_menu = TrashContextMenu(self)
         self.view.tile_delegate.set_palette(window.theme.palette)
         self.view.modeChanged.connect(self._set_mode)
-        self.page.body.addWidget(self.view)
         self.view.restoreRequested.connect(self.restore)
         self.view.deleteRequested.connect(self.delete_selected)
         self.view.refreshRequested.connect(self.refresh)
@@ -117,7 +115,7 @@ class TrashController(QtCore.QObject):
                     restore_entry(cfg, entry, name)
                     results.append(OperationItem(name, "restored", True, t("trash_restored")))
                 except (OSError, ValueError) as error:
-                    results.append(OperationItem(name, "restored", False, str(error)))
+                    results.append(OperationItem(entry.display_name, "restored", False, str(error)))
             return OperationResult(tuple(results))
 
         self.window.errors.run(t("trash_restoring"), work, self._done, recover_links=False,

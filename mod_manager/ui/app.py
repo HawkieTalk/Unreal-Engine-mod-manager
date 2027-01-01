@@ -11,7 +11,7 @@ from app_paths import APP_NAME, APP_VERSION
 
 from ..folder_actions import ensure_paths, select_in_explorer
 from ..dragdrop import clipboard_has_files, read_clipboard_paths
-from ..imports import ignored_file, regular_import_tasks
+from ..imports import ignored_file, regular_import_plans
 from ..install_conflicts import InstallConflict, plan_install_conflicts
 from ..models import ModItem, OperationResult
 from ..renames import pending_renames, recover_renames
@@ -65,17 +65,20 @@ from . import icons
 from .image_clipboard import clipboard_has_image, read_clipboard_image
 from .pages.library import build_mods, build_mods_toolbar, build_mods_actions
 from .pages.collections import build_presets, build_broken
+from .pages.games import GameProfilesPage
+from .widgets.main_status import MainStatusBar
 from .widgets.workspace import Workspace, WorkspacePage, PROFILE_PAGES
 from .widgets.window_background import WindowBackground
 from .context import AppContext
 from .controllers import ACTIONS, SELECTION, WidgetRegistry
-from .controllers.settings_controller import SAVED_MESSAGE as SETTINGS_SAVED
 from .controllers.games_controller import GamesController
 from .controllers.labels_controller import LabelsController
 from .controllers.settings_controller import SettingsController
 from .controllers.archive_import_controller import ArchiveImportController
 from .controllers.preview_controller import PreviewController, run_library_import_batch as _run_import_batch
 from .controllers.detail_carousel_controller import DetailCarouselController
+from .controllers.detail_versions_controller import DetailVersionsController
+from .controllers.import_options import choose_import_plans, import_review_rows, import_target_items
 from .controllers.trash_controller import TrashController
 from .controllers.error_history_controller import ErrorHistoryController
 from .dialogs import prompts
@@ -99,11 +102,9 @@ from .widgets import (
     complete,
     configure_completer,
     configure_filter_box,
-    detail_name_label,
     fixed_size_policy,
     icon_button,
     owns_event_source,
-    path_button,
     refresh_page_title,
     select_box,
     text_button,
@@ -148,7 +149,9 @@ class ModManagerGui(QtWidgets.QMainWindow):
         self._applying_theme = False
         self.runner = TaskRunner(self)
         self._closing_after_queue = False
-        self.runner.statusChanged.connect(self.statusBar().showMessage)
+        self.main_status = MainStatusBar(self._cancel_queued_close, lambda: self.keyboard.show_help(), self)
+        self.setStatusBar(self.main_status)
+        self.runner.statusChanged.connect(self.main_status.showMessage)
         self.runner.failed.connect(lambda message: show_error(self, t('error'), message))
         self.runner.busyChanged.connect(self._on_busy_changed)
         self.archive_import = ArchiveImportController(self)
@@ -162,6 +165,7 @@ class ModManagerGui(QtWidgets.QMainWindow):
         self.images = ImageCache(self.runner, lambda cfg, name: mod_image_path(cfg, name), self)
         self.images.ready.connect(self._image_ready)
         self.detail_carousel = DetailCarouselController(self)
+        self.detail_versions = DetailVersionsController(self)
         self.library = LibraryController(self)
         self.library.changed.connect(self._library_state_changed)
         self._detail_selection_identity = ()
@@ -202,7 +206,7 @@ class ModManagerGui(QtWidgets.QMainWindow):
         self._setup_com_drop_targets()
         self._bind_navigation_events()
         self.keyboard = KeyboardController(self)
-        if pending_renames():
+        if pending_renames(self.cfg):
             self._run_action(t("rename_recovering"), lambda: recover_renames(deepcopy(self.cfg)),
                              lambda _result: self.refresh_all(), barrier=True)
         else:
@@ -247,7 +251,7 @@ class ModManagerGui(QtWidgets.QMainWindow):
         if self.runner.commands or self.runner.active:
             self._closing_after_queue = True
             self._set_status(t("queue_closing"))
-            self.cancel_close_button.show()
+            self.main_status.cancel_close_button.show()
             event.ignore()
             return
         if not self.labels_controller.shutdown():
@@ -255,7 +259,7 @@ class ModManagerGui(QtWidgets.QMainWindow):
             return
         if self.runner.commands:
             self._closing_after_queue = True
-            self.cancel_close_button.show()
+            self.main_status.cancel_close_button.show()
             event.ignore()
             return
         self.keyboard.shutdown()
@@ -328,7 +332,7 @@ class ModManagerGui(QtWidgets.QMainWindow):
         self._applying_theme = True
         try:
             self._init_theme()
-            self._apply_button_style()
+            self.setStyleSheet(self.theme.stylesheet)
             palette = self.theme.palette
             self.mods_model.refresh_accent(palette.accent)
             self.presets_model.set_palette(palette)
@@ -368,7 +372,7 @@ class ModManagerGui(QtWidgets.QMainWindow):
     def _on_system_appearance_changed(self, *_args) -> None:
         if self._applying_theme or self.theme.is_applying:
             return
-        self.theme.on_system_appearance_changed()
+        self.theme.invalidate_system_palette()
         self._refresh_theme()
 
     def _setup_filter_box(self, box: QtWidgets.QComboBox) -> None:
@@ -461,20 +465,10 @@ class ModManagerGui(QtWidgets.QMainWindow):
         self.workspace.labelToggleRequested.connect(lambda label: self._sidebar_label_requested(label, True))
         self.workspace.profileRequested.connect(self._select_game_profile)
         self.game_button = self.workspace.game_button
-        self.games_page = WorkspacePage(t('game_profiles'), t('choose_a_game_or_add_a_profile_to_get_started'))
+        self.games_page = GameProfilesPage()
         self.mods_tab = WorkspacePage(t('library'))
-        self.statusBar().showMessage(t('ready'))
-        self.selection_status = QtWidgets.QLabel("0 selected")
-        self.statusBar().addPermanentWidget(self.selection_status)
-        self.queue_status = QtWidgets.QLabel(self)
-        self.statusBar().addPermanentWidget(self.queue_status)
-        self.cancel_close_button = text_button(t("queue_cancel_close"), t("queue_cancel_close"),
-                                               self._cancel_queued_close)
-        self.statusBar().addPermanentWidget(self.cancel_close_button)
-        self.cancel_close_button.hide()
-        self.keyboard_help_button = text_button("?", t("keyboard_shortcuts"), lambda: self.keyboard.show_help(), icon_name="details")
-        self.statusBar().addPermanentWidget(self.keyboard_help_button)
-        self._apply_button_style()
+        self.keyboard_help_button = self.main_status.keyboard_help_button
+        self.setStyleSheet(self.theme.stylesheet)
         self._build_games_page()
         self._build_mods()
         self._build_presets()
@@ -488,10 +482,6 @@ class ModManagerGui(QtWidgets.QMainWindow):
         self.registry.extend(ACTIONS, self.workspace.navigation.values())
         self.registry.extend(ACTIONS, (self.workspace.profile_box, self.game_button))
         self._show_start_page()
-
-    def _apply_button_style(self) -> None:
-        self._theme_stylesheet = self.theme.stylesheet
-        self.setStyleSheet(self._theme_stylesheet)
 
     def _build_games_page(self) -> None:
         self.games = GamesController(self, self.games_page)
@@ -755,8 +745,7 @@ class ModManagerGui(QtWidgets.QMainWindow):
         states = {name: "queue_running" if index == 0 else "queue_waiting"
                   for index, command in enumerate(self.runner.commands) for name in command.mod_names}
         self.mods_model.set_operation_states(states)
-        self.queue_status.setText(t("queue_count", count=len(self.runner.commands)) if self.runner.commands else "")
-        self.queue_status.setToolTip("\n".join(command.label for command in self.runner.commands))
+        self.main_status.set_queue(tuple(command.label for command in self.runner.commands))
         self._operation_state_changed()
         self._update_detail_actions()
         self.workspace.profile_box.setEnabled(bool(self.cfg.get("game_profiles")) and not self.runner.barrier_pending)
@@ -770,7 +759,7 @@ class ModManagerGui(QtWidgets.QMainWindow):
 
     def _cancel_queued_close(self) -> None:
         self._closing_after_queue = False
-        self.cancel_close_button.hide()
+        self.main_status.cancel_close_button.hide()
         self._queue_changed()
 
     def _close_when_idle(self, active: bool) -> None:
@@ -829,12 +818,11 @@ class ModManagerGui(QtWidgets.QMainWindow):
             self.library.ensure_refresh()
 
     def _run_action(self, label: str, worker: Callable, done: Callable | None = None, file_key: str = "global",
-                    *, mod_names=(), preset_names=(), barrier=False, prepare=None, config=None, front=False) -> None:
+                    *, mod_names=(), preset_names=(), barrier=False, prepare=None, config=None, front=False,
+                    on_error: Callable[[Exception], None] | None = None) -> None:
         pinned = deepcopy(self.cfg if config is None else config)
 
         def work():
-            from .controllers.library_controller import load_library_snapshot
-
             result, error, snapshot, snapshot_error = None, None, None, None
             try:
                 result = worker()
@@ -842,28 +830,40 @@ class ModManagerGui(QtWidgets.QMainWindow):
                 error = failure
             try:
                 if not barrier:
+                    from .controllers.library_controller import load_library_snapshot
+
                     snapshot = load_library_snapshot(pinned)
-            except (OSError, ValueError) as failure:
+            except Exception as failure:
+                if on_error is None and not isinstance(failure, (OSError, ValueError)):
+                    raise
                 snapshot_error = failure
             return result, error, snapshot, snapshot_error
 
         def completed(outcome):
             result, error, snapshot, snapshot_error = outcome
             selected = self._selected_mod_names()
-            applicable = snapshot is not None and all(pinned.get(key) == self.cfg.get(key)
-                                                      for key in ("active_game_profile_id", "mods_source_dir", "game_mods_dir"))
+            current_profile = all(pinned.get(key) == self.cfg.get(key)
+                                  for key in ("active_game_profile_id", "mods_source_dir", "game_mods_dir"))
+            applicable = snapshot is not None and current_profile
+            refresh_failed = snapshot_error is not None and (current_profile or on_error is None)
             if applicable:
                 self.library.accept_operation(snapshot, selected, render=False)
-            elif snapshot_error is not None:
+            elif refresh_failed:
+                if on_error is not None:
+                    self.library.loading = False
                 self.library.error = t("library_refresh_failed", error=str(snapshot_error))
                 self.library.changed.emit()
             self._applying_operation_result = applicable
             self._operation_selected_names = selected
             try:
-                if error is not None:
+                if error is not None and on_error is not None:
+                    on_error(error)
+                elif error is not None:
                     self.runner.failed.emit(str(error))
                 elif done is not None:
                     done(result)
+                if refresh_failed and on_error is not None and error is None:
+                    self._set_status(self.library.error)
             finally:
                 self._applying_operation_result = False
                 if applicable:
@@ -881,7 +881,8 @@ class ModManagerGui(QtWidgets.QMainWindow):
             return accepted
 
         self.runner.run(label, work, completed, file_key, config=pinned, mod_names=mod_names,
-                        preset_names=preset_names, blocking=False, barrier=barrier, prepare=before, front=front)
+                        preset_names=preset_names, blocking=False, barrier=barrier, prepare=before, front=front,
+                        on_error=on_error)
 
     def _poll_workers(self) -> None:
         self.runner.poll()
@@ -1030,7 +1031,7 @@ class ModManagerGui(QtWidgets.QMainWindow):
 
     def _on_mod_selection_changed(self) -> None:
         self._update_mod_selection_actions()
-        self.selection_status.setText(t("selection_count", count=len(self._selected_rows(self._current_mod_view()))))
+        self.main_status.set_selection_count(len(self._selected_rows(self._current_mod_view())))
         self._refresh_selected_detail()
 
     def _select_mod_names(self, selected_names: list[str] | None = None) -> None:
@@ -1159,7 +1160,7 @@ class ModManagerGui(QtWidgets.QMainWindow):
         self.detail_scroll.add_fields([(t('last_managed'), last_managed), (t('created'), created)])
 
     def _detail_path_row(self, label: str, path: Path) -> None:
-        self.detail_scroll.add_row(detail_name_label(label), path_button(path, lambda target: select_in_explorer(target)), stretch_last=True)
+        self.detail_scroll.add_path_row(label, path, lambda target: select_in_explorer(target))
 
     def _detail_label_row(self) -> None:
         from .widgets.detail_labels import DetailLabels
@@ -1303,30 +1304,12 @@ class ModManagerGui(QtWidgets.QMainWindow):
         self.detail_carousel.reset_cursor()
         installed = sum(1 for mod in mods if mod.installed)
         active = sum(1 for mod in mods if mod.has_installation)
-        not_installed = len(mods) - active
-        self.detail_scroll.add_heading(t('value0_mods_selected', value0=f'{len(mods)}'), self.details_button.click)
-        self._detail_row(t('installed_mods'), str(installed))
-        if active > installed:
-            self._detail_row(t("mod_partially_installed"), str(active - installed))
-        self._detail_row(t('not_installed_mods'), str(not_installed))
-        install_button = QtWidgets.QPushButton(t('install_value0', value0=f'{not_installed}'))
-        install_button.setIcon(self._icon("install"))
-        install_button.setToolTip(t('install_selected_mods_that_are_not_installed'))
-        install_button.setEnabled(not_installed > 0)
-        install_button.setProperty("actionAvailable", not_installed > 0)
-        install_button.setSizePolicy(QtWidgets.QSizePolicy.Fixed, QtWidgets.QSizePolicy.Fixed)
-        install_button.clicked.connect(self._install_selected_mods)
-        uninstall_button = QtWidgets.QPushButton(t('uninstall_value0', value0=f'{active}'))
-        uninstall_button.setIcon(self._icon("uninstall"))
-        uninstall_button.setToolTip(t('uninstall_selected_mods_that_are_installed'))
-        uninstall_button.setEnabled(active > 0)
-        uninstall_button.setProperty("actionAvailable", active > 0)
-        uninstall_button.setSizePolicy(QtWidgets.QSizePolicy.Fixed, QtWidgets.QSizePolicy.Fixed)
-        uninstall_button.clicked.connect(self._uninstall_selected_mods)
-        self.detail_scroll.add_actions([install_button, uninstall_button,
-                                       icon_button("delete", t("trash_help"), self._delete_selected_mods,
-                                                   accessible_name=t("trash_delete_mods"))])
-        self.detail_scroll.add_actions([text_button(t('favorite'), t('add_or_remove_selected_mods_from_favorites'), self._toggle_favorite_selected, icon_name="favorite")])
+        self.detail_scroll.add_selection_summary(len(mods), installed, active, self.details_button.click)
+        self.detail_scroll.add_selection_actions(
+            len(mods) - active, active, install=self._install_selected_mods,
+            uninstall=self._uninstall_selected_mods, delete=self._delete_selected_mods,
+            favorite=self._toggle_favorite_selected,
+        )
         self._detail_label_row()
 
     def _detail_image(self, mod_name: str) -> None:
@@ -1358,8 +1341,7 @@ class ModManagerGui(QtWidgets.QMainWindow):
         self._clear_detail()
         if mod is None:
             self.detail_carousel.reset_cursor()
-            self.detail_scroll.add_heading(t('no_mod_selected'), self.details_button.click)
-            self.detail_scroll.add_text_row(t('details'), t('select_a_mod_to_see_its_information_and_available_actions'))
+            self.detail_scroll.add_empty_selection(self.details_button.click)
             return
         self.detail_scroll.add_heading(
             mod.display_name, self.details_button.click, self._rename_selected_mod, self._open_mod_settings,
@@ -1367,13 +1349,11 @@ class ModManagerGui(QtWidgets.QMainWindow):
         status = "installed_mods" if mod.installed else "not_installed_mods"
         if mod.partially_installed:
             status = "mod_partially_installed"
-        self.detail_scroll.add_flow_row([
-            QtWidgets.QLabel(t(status)),
-            self._detail_favorite_button(mod), self._detail_state_button(mod),
-            icon_button("delete", t("trash_help"), self._delete_selected_mods,
-                        accessible_name=t("trash_delete_mods")),
-        ])
+        self.detail_scroll.add_mod_actions(
+            t(status), self._detail_favorite_button(mod), self._detail_state_button(mod), self._delete_selected_mods,
+        )
         self._detail_label_row()
+        self.detail_versions.refresh(mod)
         self._detail_dates_row(mod)
         if mod.files:
             self._detail_row(t('grouped_files'), ", ".join(f.src.name for f in mod.files))
@@ -1507,7 +1487,7 @@ class ModManagerGui(QtWidgets.QMainWindow):
             del list_blocker
         self._show_mod_view()
         self._sync_workspace()
-        self.selection_status.setText(t("selection_count", count=len(self._selected_rows(self._current_mod_view()))))
+        self.main_status.set_selection_count(len(self._selected_rows(self._current_mod_view())))
         self._refresh_library_state()
 
         view = self._current_mod_view()
@@ -1875,7 +1855,7 @@ class ModManagerGui(QtWidgets.QMainWindow):
         self.detail_carousel.interval_changed()
         if theme_changed:
             self._refresh_theme()
-        self._set_status(SETTINGS_SAVED)
+        self._set_status(t("settings_saved"))
         self.refresh_all()
         self.settings.reset()
         self.keyboard.reload()
@@ -1977,20 +1957,23 @@ class ModManagerGui(QtWidgets.QMainWindow):
             if release:
                 release()
             return
-        existing = {m.name for m in self.current_mod_items}
         if directory_mode(self.cfg) and any(path.is_file() and not is_image_file(path) for path in paths):
             self._set_status(t("directory_mode_import_folders"))
         mod_paths = [path for path in paths if is_mod_file(path, self.cfg) and not ignored_file(path, self.cfg)]
-        tasks = regular_import_tasks(self.cfg, mod_paths, existing, lambda name: prompts.choose_import_conflict(self, name))
+        plans = choose_import_plans(self, self.cfg, regular_import_plans(self.cfg, mod_paths),
+                                    import_target_items(self, self.cfg)) if mod_paths else []
+        if plans is None or (any(plan.target for plan in plans)
+                             and not prompts.review_plan(self, t("review_import"), import_review_rows(self.cfg, plans))):
+            if release:
+                release()
+            return
+        tasks = [("plan", plan, "", False) for plan in plans]
         image_mods = []
         dropped_mods = {path.name for path in mod_paths}
         imported_names = {}
-        for kind, source, name, _replace in tasks:
-            if kind == "group":
-                for member, _relative in source.files:
-                    imported_names[member.name] = source.name
-            else:
-                imported_names[source.name] = name or source.name
+        for plan in plans:
+            for member, _relative in plan.files:
+                imported_names[member.name] = plan.destination_name
         image_paths = [path for path in paths if is_image_file(path)]
         images_only = bool(image_paths) and len(image_paths) == len(paths)
         if images_only and not image_target_name:
@@ -2019,7 +2002,8 @@ class ModManagerGui(QtWidgets.QMainWindow):
             self.errors.record_import(imported, skipped, self.cfg)
             message = t('imported_value0_skipped_value1', value0=f'{len(imported)}', value1=f'{len(skipped)}')
             self._set_status(message)
-            for mod_name in image_mods:
+            updates = [plan.destination_name for plan in plans if plan.target]
+            for mod_name in dict.fromkeys([*image_mods, *updates]):
                 self._invalidate_mod_image(mod_name)
             if image_mods:
                 self.refresh_mods(image_mods)
@@ -2035,7 +2019,8 @@ class ModManagerGui(QtWidgets.QMainWindow):
                 if release:
                     release()
 
-        affected = [source.name if kind == "group" else name or source.name for kind, source, name, _replace in tasks]
+        affected = [source.destination_name if kind == "plan" else name or source.name
+                    for kind, source, name, _replace in tasks]
         self._run_action(t('importing'), worker, done, mod_names=affected)
 
     def _import_mod_files(self) -> None:

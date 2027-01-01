@@ -10,17 +10,17 @@ from ...archive_backend import ARCHIVE_EXTENSIONS
 from ...artwork import write_temporary_artwork
 from ...folder_actions import ensure_paths
 from ...dragdrop import read_clipboard_paths
-from ...imports import create_plans, execute_plans, ignored_file, prepare_archive, resolve_plans
+from ...imports import create_plans, execute_plans, ignored_file, prepare_archive
 from ...mods import is_image_file
 from ...log import logger
 from ..image_clipboard import read_clipboard_image
 from ...i18n import t
-from ...import_preview import destination_rows
 from ..dialogs import prompts
 from ..dialogs.archive_import import ArchiveImportDialog
 from ..dialogs.base import show_dialog
 from ..image_io import encode_png, image_reader, read_image_payload
 from ..widgets.drop_target import QtWindowsDropTarget, dropped_paths
+from .import_options import choose_import_plans, import_review_rows, import_target_items
 
 
 class ArchiveImportController(QtCore.QObject):
@@ -39,6 +39,7 @@ class ArchiveImportController(QtCore.QObject):
         self.publishing = False
         self.cancelled = Event()
         self.deferred_inputs = []
+        self.version_drafts = {}
 
     def handle_paths(self, paths, image_target_name: str = "") -> bool:
         virtual_root = getattr(paths, "temporary_root", None)
@@ -50,6 +51,9 @@ class ArchiveImportController(QtCore.QObject):
         if not archives and not virtual and self.dialog is None:
             return False
         if not ensure_paths(self.window.cfg):
+            release = getattr(paths, "close", None)
+            if release:
+                release()
             return True
         if self.publishing and not self.closed:
             self.deferred_inputs.append((paths, image_target_name))
@@ -231,7 +235,14 @@ class ArchiveImportController(QtCore.QObject):
             prompts.show_warning(self.window, t('archive_import'), t("archive_import_settings_changed"))
             return
         choose = lambda name: prompts.choose_import_conflict(self.dialog or self.window, name)
-        plans = resolve_plans(self.cfg, create_plans(self.archives, choose), choose)
+        plans = choose_import_plans(
+            self.dialog or self.window, self.cfg, create_plans(self.archives, choose),
+            import_target_items(self.window, self.cfg), drafts=self.version_drafts,
+        )
+        if plans is None:
+            if self.dialog is None:
+                self._cleanup()
+            return
         if not plans:
             if self.dialog:
                 self.dialog.status.setText(t('no_mods_selected_for_import'))
@@ -239,7 +250,7 @@ class ArchiveImportController(QtCore.QObject):
                 self._cleanup()
             return
         if not prompts.review_plan(self.dialog or self.window, t("review_import"),
-                                   destination_rows(self.cfg.get("mods_source_dir", ""), plans)):
+                                   import_review_rows(self.cfg, plans)):
             if self.dialog is None:
                 self._cleanup()
             return
@@ -265,8 +276,8 @@ class ArchiveImportController(QtCore.QObject):
             deferred = self.deferred_inputs
             self.deferred_inputs = []
             for plan in plans:
-                if plan.image:
-                    self.window._invalidate_mod_image(plan.name)
+                if plan.image or plan.target:
+                    self.window._invalidate_mod_image(plan.destination_name)
             self.window.refresh_mods()
             self.window._set_status(t('imported_mods_value0_failed_value1', value0=f'{len(imported)}', value1=f'{len(errors)}'))
             if errors:
@@ -282,7 +293,7 @@ class ArchiveImportController(QtCore.QObject):
                 if not self.closed:
                     self.window._import_paths(paths, target)
 
-        self.window._run_action(t('importing_archives'), worker, done, mod_names=tuple(plan.name for plan in plans))
+        self.window._run_action(t("importing_archives"), worker, done, mod_names=tuple(plan.destination_name for plan in plans))
 
     def _finished(self, _result) -> None:
         dialog = self.dialog
@@ -311,6 +322,7 @@ class ArchiveImportController(QtCore.QObject):
             archive.close()
         self.archives.clear()
         self.pending_paths.clear()
+        self.version_drafts.clear()
         for paths, _target in self.deferred_inputs:
             release = getattr(paths, "close", None)
             if release:

@@ -2,20 +2,9 @@ from __future__ import annotations
 
 from PySide6 import QtCore, QtGui
 
-from ...i18n import t
-from ...trash import remaining_days
 from ..models.tile_delegate import TileDelegate
+from ..models.trash_model import TRASH_DAYS_ROLE as TRASH_DAYS_ROLE, TRASH_ENTRY_ROLE, days_text
 from ..theme import tokens
-
-TRASH_ENTRY_ROLE = QtCore.Qt.UserRole + 10
-TRASH_DAYS_ROLE = QtCore.Qt.UserRole + 11
-
-
-def days_text(entry):
-    days = remaining_days(entry)
-    if days == 1:
-        return t("trash_day_remaining")
-    return t("trash_days_remaining", count=days) if days else t("trash_expired")
 
 
 class TrashTileDelegate(TileDelegate):

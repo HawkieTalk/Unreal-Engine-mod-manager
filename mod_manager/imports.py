@@ -11,13 +11,18 @@ from pathlib import Path
 from typing import Callable
 from threading import Event
 
+from . import storage
 from .archive_backend import ARCHIVE_EXTENSIONS, ArchiveError, extract_archive, safe_relative_path
 from .custom_mod_settings import custom_import_targets, register_custom_import
-from .import_registry import register_directory_mod
+from .import_registry import _registry_path, register_directory_mod
 from .mod_modes import RESERVED_MOD_DIRECTORIES, directory_mode
-from .import_io import check_cancelled, copy_import_file
+from .models import ModItem
+from .import_io import ImportCancelled, check_cancelled, copy_import_file
+from .install_transaction import _move_no_replace
 from .log import logger
 from .progress import report
+from .rename_journal import restore_metadata
+from .storage_policy import storage_policy
 from .mods import IMAGE_EXTENSIONS, discover_mods, ensure_mod_records, import_mod_image, parse_extensions, parse_group_extensions
 
 
@@ -125,10 +130,20 @@ class PlannedMod:
     replace_existing: bool = False
     directories: tuple[Path, ...] = ()
     custom_mod_mode: str = ""
+    version: str = ""
+    version_mode: str = "new"
+    target: ModItem | None = None
+    folder_source: Path | None = None
+    reviewed_destinations: tuple[Path, ...] = ()
+    suggested_version: str | None = None
 
     @property
     def targets(self) -> tuple[str, ...]:
         return (self.name,) if self.is_directory else tuple(relative.name for _source, relative in self.files)
+
+    @property
+    def destination_name(self) -> str:
+        return self.target.name if self.target else self.name
 
 
 def _scan_archive(
@@ -243,6 +258,8 @@ def _artwork_units(archive: PreparedArchive, parent: Path | None = None) -> list
 
 
 def create_plans(archives: list[PreparedArchive], choose: ConflictResolver) -> list[PlannedMod]:
+    from .versions import detect_version_from_name
+
     plans = []
     for archive in archives:
         custom_mod_mode = archive.custom_mod_mode if archive.custom else ""
@@ -254,7 +271,10 @@ def create_plans(archives: list[PreparedArchive], choose: ConflictResolver) -> l
                      if all(member.is_relative_to(base) for member in unit.members)]
             files = _container_files(archive, choose, units)
             if files:
-                plans.append(PlannedMod(archive.name, files, True, custom_mod_mode=custom_mod_mode))
+                plans.append(PlannedMod(
+                    archive.name, files, True, custom_mod_mode=custom_mod_mode,
+                    suggested_version=detect_version_from_name(archive.name),
+                ))
         else:
             for index, unit in enumerate(archive.units):
                 if index not in archive.selected:
@@ -266,6 +286,8 @@ def create_plans(archives: list[PreparedArchive], choose: ConflictResolver) -> l
                 plans.append(PlannedMod(
                     name, files, preserve or archive.directory_mode, archive.images.get(index),
                     custom_mod_mode=custom_mod_mode,
+                    suggested_version=detect_version_from_name(unit.name, is_file=True)
+                    or (detect_version_from_name(archive.name) if len(archive.units) == 1 else None),
                 ))
     return plans
 
@@ -280,17 +302,27 @@ def set_archive_root(archive: PreparedArchive, relative: Path) -> None:
     archive.import_root = relative
 
 
-def resolve_plans(cfg: dict, plans: list[PlannedMod], choose: ConflictResolver, existing_names: set[str] | None = None) -> list[PlannedMod]:
+def _group_stems(names: set[str], grouped: set[str]) -> set[str]:
+    return {Path(name).stem for name in names if Path(name).suffix in grouped}
+
+
+def resolve_plans(
+    cfg: dict, plans: list[PlannedMod], choose: ConflictResolver, existing_names: set[str] | None = None,
+    *, independent_groups: bool = False,
+) -> list[PlannedMod]:
     root = Path(cfg["mods_source_dir"]).expanduser()
     existing = {path.name.casefold() for path in root.iterdir()} if root.exists() else set()
     existing.update(name.casefold() for name in (existing_names or set()))
+    grouped = set(parse_group_extensions(cfg)) if independent_groups else set()
+
     accepted = []
     for index, plan in enumerate(plans):
         report("progress_importing_archives", plan.name, index, len(plans))
         safe_relative_path(plan.name)
         taken = existing | {name.casefold() for accepted_plan in accepted for name in accepted_plan.targets} | RESERVED_MOD_DIRECTORIES
         names = {name.casefold() for name in plan.targets}
-        collision = bool(names & taken)
+        taken_groups = _group_stems(taken, grouped) if not plan.is_directory else set()
+        collision = bool(names & taken or _group_stems(names, grouped) & taken_groups)
         decision = choose(plan.name) if collision and not names.intersection(RESERVED_MOD_DIRECTORIES) else "keep_both"
         if collision:
             if decision == "skip":
@@ -301,7 +333,7 @@ def resolve_plans(cfg: dict, plans: list[PlannedMod], choose: ConflictResolver, 
             else:
                 number = 1
                 original = plan
-                while names & taken:
+                while names & taken or _group_stems(names, grouped) & taken_groups:
                     if original.is_directory:
                         plan = replace(original, name=f"{original.name} ({number})")
                     else:
@@ -313,12 +345,25 @@ def resolve_plans(cfg: dict, plans: list[PlannedMod], choose: ConflictResolver, 
     return accepted
 
 
-def regular_import_tasks(cfg: dict, paths: list[Path], existing: set[str], choose: ConflictResolver) -> list[tuple]:
+def regular_import_plans(cfg: dict, paths: list[Path]) -> list[PlannedMod]:
+    from .versions import detect_version_from_name
+
     if directory_mode(cfg) and any(not path.is_dir() for path in paths):
         raise ValueError(t("directory_mode_import_folders"))
-    units = group_members(paths, parse_group_extensions(cfg), {path for path in paths if path.is_dir()})
-    plans = [PlannedMod(unit.name, tuple((path, Path(path.name)) for path in unit.members), unit.members[0].is_dir()) for unit in units]
-    plans = resolve_plans(cfg, plans, choose, existing)
+    folders = {path for path in paths if path.is_dir()}
+    units = group_members(paths, parse_group_extensions(cfg), folders)
+    return [
+        PlannedMod(
+            unit.name, tuple((path, Path(path.name)) for path in unit.members), unit.members[0] in folders,
+            folder_source=unit.members[0] if unit.members[0] in folders else None,
+            suggested_version=detect_version_from_name(unit.name, is_file=unit.members[0] not in folders),
+        )
+        for unit in units
+    ]
+
+
+def regular_import_tasks(cfg: dict, paths: list[Path], existing: set[str], choose: ConflictResolver) -> list[tuple]:
+    plans = resolve_plans(cfg, regular_import_plans(cfg, paths), choose, existing)
     tasks = []
     for plan in plans:
         if len(plan.files) > 1:
@@ -327,6 +372,31 @@ def regular_import_tasks(cfg: dict, paths: list[Path], existing: set[str], choos
             source = plan.files[0][0]
             tasks.append(("mod", source, plan.name if plan.name != source.name else "", plan.replace_existing))
     return tasks
+
+
+def _validate_import_source(source: Path) -> None:
+    if source.is_symlink() or (hasattr(source, "is_junction") and source.is_junction()):
+        raise ValueError(t("linked_import_paths_are_unsupported_value0", value0=source.name))
+
+
+def _materialize_regular_plan(cfg: dict, plan: PlannedMod, cancelled: Event | None) -> PlannedMod:
+    for source, _relative in plan.files:
+        _validate_import_source(source)
+    if plan.folder_source is None:
+        return plan
+    root = plan.folder_source
+    if not root.is_dir():
+        raise FileNotFoundError(root)
+    files, directories = [], []
+    for source in root.rglob("*"):
+        check_cancelled(cancelled)
+        _validate_import_source(source)
+        relative = source.relative_to(root)
+        if source.is_dir():
+            directories.append(relative)
+        elif source.is_file() and not ignored_file(source, cfg):
+            files.append((source, relative))
+    return replace(plan, files=tuple(files), directories=tuple(directories), folder_source=None)
 
 
 def _retry_remove(function, name, error) -> None:
@@ -363,11 +433,28 @@ def _validate_replacement(cfg: dict, plan: PlannedMod, root: Path) -> None:
                     raise ValueError(t("custom_import_group_conflict", name=plan.name))
 
 
+def _validate_new_targets(cfg: dict, plan: PlannedMod, root: Path) -> None:
+    existing = {path.name.casefold() for path in root.iterdir()}
+    requested = {name.casefold() for name in plan.targets}
+    grouped = set(parse_group_extensions(cfg)) if not plan.is_directory else set()
+    if requested & existing or _group_stems(requested, grouped) & _group_stems(existing, grouped):
+        raise FileExistsError(t("already_exists_value0", value0=plan.name))
+
+
+def _import_metadata_snapshot(cfg: dict, is_directory: bool) -> list[dict]:
+    paths = {storage.LABELS_PATH, storage._active_profile_context(storage.LABELS_PATH)[0]}
+    if is_directory:
+        paths.add(_registry_path(cfg))
+    return [{"path": str(path), "before": path.read_bytes().hex() if path.exists() else None}
+            for path in paths]
+
+
 def _publish_files(cfg: dict, plan: PlannedMod, cancelled: Event | None) -> tuple[bool, str]:
     root = Path(cfg["mods_source_dir"]).expanduser()
     root.mkdir(parents=True, exist_ok=True)
     workspace = Path(tempfile.mkdtemp(prefix=".mod-import-", dir=root))
     published, backups = [], []
+    metadata = []
     retain_backups = False
     try:
         payload = workspace / "payload"
@@ -377,6 +464,8 @@ def _publish_files(cfg: dict, plan: PlannedMod, cancelled: Event | None) -> tupl
             raise ValueError(t('invalid_mod_name_value0', value0=f'{plan.name}'))
         if plan.replace_existing:
             _validate_replacement(cfg, plan, root)
+        if plan.version:
+            _validate_new_targets(cfg, plan, root)
         for relative in plan.directories:
             (payload / safe_relative_path(relative.as_posix())).mkdir(parents=True, exist_ok=True)
         for source, relative in plan.files:
@@ -394,8 +483,13 @@ def _publish_files(cfg: dict, plan: PlannedMod, cancelled: Event | None) -> tupl
                 original = next((path for path in root.iterdir() if path.name.casefold() == target.name.casefold()), target)
                 original.rename(backup)
                 backups.append((backup, original))
-            source.rename(target)
+            if plan.version:
+                _move_no_replace(source, target)
+            else:
+                source.rename(target)
             published.append(target)
+        if plan.version:
+            metadata = _import_metadata_snapshot(cfg, plan.is_directory)
         if plan.custom_mod_mode:
             register_custom_import(
                 cfg, plan.name, plan.targets, plan.custom_mod_mode, replace_existing=bool(backups),
@@ -404,6 +498,13 @@ def _publish_files(cfg: dict, plan: PlannedMod, cancelled: Event | None) -> tupl
             ensure_mod_records([plan.name])
             if plan.is_directory:
                 register_directory_mod(cfg, plan.name)
+        if plan.version:
+            from .versions import register_new_version
+
+            mod = next((item for item in discover_mods(cfg) if item.src.absolute() == (root / plan.name).absolute()), None)
+            if mod is None:
+                raise ValueError(t("import_version_mod_unavailable", name=plan.name))
+            register_new_version(cfg, mod, plan.version)
     except Exception as exc:
         recovery_errors = []
         for path in reversed(published):
@@ -416,6 +517,11 @@ def _publish_files(cfg: dict, plan: PlannedMod, cancelled: Event | None) -> tupl
                 if target.exists() or target.is_symlink():
                     raise FileExistsError(str(target))
                 backup.rename(target)
+            except OSError as recovery_error:
+                recovery_errors.append(str(recovery_error))
+        if metadata:
+            try:
+                restore_metadata(metadata)
             except OSError as recovery_error:
                 recovery_errors.append(str(recovery_error))
         if recovery_errors:
@@ -434,17 +540,35 @@ def _publish_files(cfg: dict, plan: PlannedMod, cancelled: Event | None) -> tupl
 def publish_plan(cfg: dict, plan: PlannedMod, cancelled: Event | None = None) -> tuple[bool, str]:
     if directory_mode(cfg) and not plan.is_directory and not plan.custom_mod_mode:
         return False, t("directory_mode_import_folders")
-    ok, message = _publish_files(cfg, plan, cancelled)
+    try:
+        check_cancelled(cancelled)
+        plan = _materialize_regular_plan(cfg, plan, cancelled)
+        if plan.target is not None:
+            from .versions import update_mod_version
+
+            ok, message = update_mod_version(cfg, plan.target, plan, plan.version, plan.version_mode, cancelled=cancelled)
+        elif plan.version:
+            from .versions import normalize_version, read_catalog, source_root, version_lock
+
+            normalize_version(plan.version)
+            source_root(cfg).mkdir(parents=True, exist_ok=True)
+            with version_lock(cfg), storage_policy(config=cfg, migrate=True):
+                read_catalog(cfg)
+                ok, message = _publish_files(cfg, plan, cancelled)
+        else:
+            ok, message = _publish_files(cfg, plan, cancelled)
+    except (ImportCancelled, OSError, ValueError) as exc:
+        return False, f"{plan.name}: {exc}"
     if not ok:
         return ok, message
     if plan.image:
         try:
-            ok, message = import_mod_image(cfg, plan.name, plan.image)
+            ok, message = import_mod_image(cfg, plan.destination_name, plan.image)
             if not ok:
                 return True, t('value0_preview_failed_value1', value0=f'{plan.name}', value1=f'{message}')
         except Exception as exc:
             return True, t('value0_preview_failed_value1', value0=f'{plan.name}', value1=f'{exc}')
-    return True, plan.name
+    return True, plan.destination_name
 
 
 def execute_plans(cfg: dict, plans: list[PlannedMod], cancelled: Event | None = None) -> tuple[list[str], list[str]]:

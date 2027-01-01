@@ -7,7 +7,9 @@ A symlink-based mod manager for Unreal Engine games and most other engines, supp
 
 ---
 
-![Mod Manager interface](assets/interface.png)
+![Installing a mod in Library tile view](assets/mod-installation.gif)
+
+![Install conflict dialog for an existing destination file](assets/mod-installation-conflict.png)
 
 ---
 
@@ -113,6 +115,9 @@ python build-gui-exe.py --pyz
 
 - Install / uninstall mods via symlinks — no file duplication
 - Per game profile install method: links, or physical file copies for games that reject linked files
+- The app recognizes versions in mod names during import and in **Details**, including `v161`, `1.1.1`, `v1.6.1`, and `1-6-1`. New mods without a recognized version default to `1.0.0`. You can override the version during import or in **Details**.
+- In the import options, **Import as new mod** creates a separate library entry. Search for an existing mod to **Keep previous version** or **Replace previous version**. Both activate the incoming version. Keep saves the outgoing version in **Details**, and Replace sends the outgoing version to **Trash**.
+- In **Details**, click the current version to open the dropdown and select a version to activate it. Open **Saved versions** in the dropdown to edit or move inactive versions to Trash. When a mod has one version, the version button is disabled and its edit and **Status** controls remain available. **Status** applies to the active version in the current game profile. Restoring a version adds it back without activating it.
 - The conflict dialog compares the incoming and existing paths, sizes, and modification dates. Choose Replace for an eligible path, Skip to leave that path alone, or Cancel to stop before writing. You can retry a partially installed mod after resolving the skipped paths.
 - A failed multi-file install rolls back files it created during that attempt while preserving files that were already installed. The noninteractive CLI `--overwrite` flag replaces only compatible unmanaged files.
 - Group several file types into one mod, for example `.pak` + `.utoc` + `.ucas` sharing a name; the detail panel lists every file of the group

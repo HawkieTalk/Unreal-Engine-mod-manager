@@ -8,6 +8,7 @@ from uuid import UUID
 from . import storage
 from .custom_mod_settings import CUSTOM_INSTALL_KEY, load_install_records, record_settings
 from .i18n import t
+from .mod_modes import VERSIONS_DIRECTORY
 
 
 def _custom_rename_folders(cfg: dict, root: Path) -> set[Path]:
@@ -81,6 +82,7 @@ def validate_journal(cfg, journal, data):
                 or not Path(value["source"]).parent.resolve().is_relative_to(root)):
             raise ValueError(t("rename_invalid"))
     allowed = {storage.LABELS_PATH.absolute(), storage.PRESETS_PATH.absolute()}
+    allowed.add(root / VERSIONS_DIRECTORY / "catalog.json")
     for profile in cfg.get("game_profiles", []):
         for suffix in (storage.LABELS_PATH.name, storage.PRESETS_PATH.name, "imports.json"):
             allowed.add((storage.PROFILE_DATA_DIR / f"{profile['id']}-{suffix}").absolute())

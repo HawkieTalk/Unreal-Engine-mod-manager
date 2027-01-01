@@ -754,11 +754,11 @@ class GuiTests(unittest.TestCase):
         self.window._open_settings_page()
         self.window.setting_widgets["gui_theme"].setCurrentText("dark")
 
-        with patch.object(self.window, "_apply_button_style") as apply_style:
-            self.window._save_settings()
+        self.window._save_settings()
 
         self.assertEqual(self.window.cfg["gui_theme"], "dark")
-        apply_style.assert_called_once()
+        self.assertTrue(self.window.theme.palette.is_dark)
+        self.assertEqual(QtWidgets.QApplication.instance().styleSheet(), self.window.theme.stylesheet)
         self.assertEqual(self.window.context.status_text, "Settings saved.")
 
     def test_accent_color_mode_defaults_to_system_with_color_row_hidden(self):
@@ -877,10 +877,10 @@ class GuiTests(unittest.TestCase):
 
     def test_system_appearance_change_refreshes_theme_when_following_system(self):
         self.window._run_action = self.run_action_inline
-        with patch.object(self.window, "_apply_button_style") as apply_style:
+        with patch.object(self.window.theme, "apply", wraps=self.window.theme.apply) as apply_theme:
             self.window._on_system_appearance_changed()
 
-        apply_style.assert_called_once()
+        apply_theme.assert_called_once()
 
     def test_system_appearance_change_ignored_while_applying_theme(self):
         self.window._applying_theme = True
@@ -987,14 +987,15 @@ class GuiTests(unittest.TestCase):
         self.window.current_mod_items = [self.mods[0]]
 
         with patch("mod_manager.ui.app.is_mod_file", side_effect=lambda path, _cfg: path.suffix == ".pak"), patch(
-            "mod_manager.ui.dialogs.prompts.choose_import_conflict",
-            return_value="replace",
+            "mod_manager.ui.dialogs.prompts.choose_import_versions",
+            side_effect=lambda _parent, _cfg, plans, _targets: plans,
         ) as question, patch("mod_manager.ui.app._run_import_batch", return_value=(["combat.pak"], ["new.pak"])) as import_batch, patch.object(
             self.window, "refresh_mods"
         ) as refresh_mods:
             self.window._import_paths([_FAKE_DROP / "combat.pak", _FAKE_DROP / "skip.txt", _FAKE_DROP / "new.pak"])
 
         question.assert_called_once()
+        self.assertEqual([plan.name for plan in question.call_args.args[2]], ["combat.pak", "new.pak"])
         import_batch.assert_called_once()
         self.assertEqual(self.window.context.status_text, "Imported: 1. Skipped: 1.")
         refresh_mods.assert_called_once_with()
@@ -1053,6 +1054,8 @@ class GuiTests(unittest.TestCase):
 
         with patch("mod_manager.ui.app.is_image_file", side_effect=lambda p: p.suffix == ".png"), patch(
             "mod_manager.ui.app.is_mod_file", side_effect=lambda p, _cfg: p.suffix == ".pak"
+        ), patch("mod_manager.ui.app.prompts.choose_import_versions",
+                 side_effect=lambda _parent, _cfg, plans, _targets: plans
         ), patch("mod_manager.ui.app.prompts.choose_item") as picker, patch(
             "mod_manager.ui.app._run_import_batch", return_value=(["new.pak", "new.pak.png"], [])
         ) as import_batch, patch.object(self.window, "refresh_mods"):
@@ -1061,7 +1064,8 @@ class GuiTests(unittest.TestCase):
         picker.assert_not_called()
         tasks = import_batch.call_args.args[1]
         self.assertIn(("new_mod_image", _FAKE_DROP / "new.pak.png", "new.pak", False), tasks)
-        self.assertIn(("mod", _FAKE_DROP / "new.pak", "", False), tasks)
+        self.assertEqual(tasks[0][0], "plan")
+        self.assertEqual(tasks[0][1].files, ((_FAKE_DROP / "new.pak", Path("new.pak")),))
 
     def test_drop_position_maps_to_mod_name_in_tile_view(self):
         index = self.window.mods_model.index(1, 0)

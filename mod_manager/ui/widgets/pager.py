@@ -1,11 +1,17 @@
 from __future__ import annotations
 
+from collections.abc import Callable
+from typing import TYPE_CHECKING
+
 from ...i18n import t
 
 from PySide6 import QtCore, QtGui, QtWidgets
 
 from ..theme import tokens
 from .style_utils import apply_margins
+
+if TYPE_CHECKING:
+    from .toolbar import ToolbarSection
 
 PAGE_LABEL = t('page_page_pages')
 
@@ -50,6 +56,21 @@ class PageControl(QtWidgets.QWidget):
 
     def text(self) -> str:
         return page_text(self._page, self._pages)
+
+
+def add_pager(
+    section: ToolbarSection,
+    previous_tooltip: str,
+    next_tooltip: str,
+    change_page: Callable[[int], None],
+    set_page: Callable[[int], None],
+) -> PageControl:
+    section.add_action("prev_page", "back", previous_tooltip, lambda: change_page(-1))
+    control = PageControl()
+    section.add_widget(control)
+    control.pageRequested.connect(set_page)
+    section.add_action("next_page", "forward", next_tooltip, lambda: change_page(1))
+    return control
 
 
 PageLabel = PageControl

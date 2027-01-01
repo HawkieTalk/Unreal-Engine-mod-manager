@@ -9,7 +9,7 @@ from PySide6 import QtCore, QtGui, QtWidgets
 
 from ..theme import tokens
 from .style_utils import LINK, apply_margins, clear_layout, fixed_size_policy, set_variant
-from .buttons import icon_button
+from .buttons import icon_button, text_button
 from .detail_preview_image import DetailImageLabel, DetailPreviewImage
 from .detail_thumbnail_gallery import DetailThumbnailGallery
 from .flow_layout import FlowLayout
@@ -107,6 +107,17 @@ def action_button(text: str, icon: QtGui.QIcon, tooltip: str, on_click: Callable
     return fixed_size_policy(button)
 
 
+def selection_action(text: str, tooltip: str, icon: str, count: int, on_click: Callable) -> QtWidgets.QPushButton:
+    button = text_button(text, tooltip, on_click, icon_name=icon)
+    button.setEnabled(count > 0)
+    button.setProperty("actionAvailable", count > 0)
+    return button
+
+
+def delete_mods_button(on_click: Callable) -> QtWidgets.QPushButton:
+    return icon_button("delete", t("trash_help"), on_click, accessible_name=t("trash_delete_mods"))
+
+
 class DetailPanel(QtWidgets.QScrollArea):
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -185,6 +196,40 @@ class DetailPanel(QtWidgets.QScrollArea):
 
     def add_actions(self, buttons: list[QtWidgets.QPushButton]) -> None:
         self.add_flow_row(buttons)
+
+    def add_empty_selection(self, close: Callable) -> None:
+        self.add_heading(t("no_mod_selected"), close)
+        self.add_text_row(t("details"), t("select_a_mod_to_see_its_information_and_available_actions"))
+
+    def add_selection_summary(self, total: int, installed: int, active: int, close: Callable) -> None:
+        self.add_heading(t("value0_mods_selected", value0=str(total)), close)
+        self.add_text_row(t("installed_mods"), str(installed))
+        if active > installed:
+            self.add_text_row(t("mod_partially_installed"), str(active - installed))
+        self.add_text_row(t("not_installed_mods"), str(total - active))
+
+    def add_selection_actions(
+        self, inactive: int, active: int, *,
+        install: Callable, uninstall: Callable, delete: Callable, favorite: Callable,
+    ) -> None:
+        self.add_actions([
+            selection_action(t("install_value0", value0=str(inactive)),
+                             t("install_selected_mods_that_are_not_installed"), "install", inactive, install),
+            selection_action(t("uninstall_value0", value0=str(active)),
+                             t("uninstall_selected_mods_that_are_installed"), "uninstall", active, uninstall),
+            delete_mods_button(delete),
+        ])
+        self.add_actions([
+            text_button(t("favorite"), t("add_or_remove_selected_mods_from_favorites"), favorite, icon_name="favorite"),
+        ])
+
+    def add_mod_actions(
+        self, status: str, favorite: QtWidgets.QPushButton, install: QtWidgets.QPushButton, delete: Callable,
+    ) -> None:
+        self.add_flow_row([QtWidgets.QLabel(status), favorite, install, delete_mods_button(delete)])
+
+    def add_path_row(self, label: str, path: Path, on_click: Callable) -> None:
+        self.add_row(detail_name_label(label), path_button(path, on_click), stretch_last=True)
 
     def add_flow_row(self, widgets: list[QtWidgets.QWidget]) -> QtWidgets.QWidget:
         host = QtWidgets.QWidget()

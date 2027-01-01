@@ -16,13 +16,14 @@ def _run_import_batch(cfg: dict, tasks: list, *, prepare_image: Callable | None 
     imported, skipped = [], []
     published = set()
     for index, (kind, path, mod_name, replace) in enumerate(tasks):
-        report("progress_importing", mod_name or str(path), index, len(tasks))
-        if kind == "group":
+        target_name = path.destination_name if kind in ("group", "plan") else mod_name or str(path)
+        report("progress_importing", target_name, index, len(tasks))
+        if kind in ("group", "plan"):
             from .imports import publish_plan
 
             ok, msg = publish_plan(cfg, path)
             if ok:
-                published.add(path.name)
+                published.add(path.destination_name)
         elif kind == "new_mod_image" and mod_name not in published:
             ok, msg = False, t("import_image_without_mod", image=path.name, mod=mod_name)
         elif kind in ("image", "new_mod_image"):
@@ -40,7 +41,7 @@ def _run_import_batch(cfg: dict, tasks: list, *, prepare_image: Callable | None 
             if ok:
                 published.add(mod_name or path.name)
         (imported if ok else skipped).append(msg)
-        report("progress_importing", mod_name or str(path), index + 1, len(tasks))
+        report("progress_importing", target_name, index + 1, len(tasks))
     return imported, skipped
 
 

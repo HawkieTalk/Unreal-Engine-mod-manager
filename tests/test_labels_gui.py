@@ -910,6 +910,131 @@ class LabelsGuiTests(WindowTestCase):
         self.assertEqual(self.persisted.definitions["Combat"].terms, ["new"])
         self.assertEqual(self.editor.status.text(), "All changes saved")
 
+    def test_new_label_worker_exception_keeps_draft_and_retry_saves(self):
+        from tests.gui_background import DeferredRunner
+
+        deferred = DeferredRunner()
+        self.open_label("Combat")
+        with patch.object(self.window.runner, "background", deferred.background):
+            self.editor.toolbar.buttons["add"].click()
+            name = self.controller.selected
+            with patch("mod_manager.ui.controllers.labels_controller.save_label_state",
+                       side_effect=RuntimeError("unexpected persistence failure")):
+                self.controller.save()
+                deferred.complete()
+            self.assertIn(name, self.controller.state.definitions)
+            self.assertNotIn(name, self.persisted.definitions)
+            self.assertIn("unexpected persistence failure", self.editor.status.text())
+            self.assertFalse(self.editor.retry.isHidden())
+            self.editor.retry.click()
+            deferred.complete()
+            self.assertIn(name, self.persisted.definitions)
+            self.assertEqual(self.editor.status.text(), "All changes saved")
+
+    def test_new_label_runner_error_keeps_draft_and_retry_saves(self):
+        from tests.gui_background import DeferredRunner
+
+        deferred = DeferredRunner()
+        self.open_label("Combat")
+        with patch.object(self.window.runner, "background", deferred.background):
+            self.editor.toolbar.buttons["add"].click()
+            name = self.controller.selected
+            self.controller.save()
+            deferred.complete(error=RuntimeError("runner could not complete save"))
+            self.assertIn(name, self.controller.state.definitions)
+            self.assertNotIn(name, self.persisted.definitions)
+            self.assertIn("runner could not complete save", self.editor.status.text())
+            self.assertFalse(self.editor.retry.isHidden())
+            self.editor.retry.click()
+            deferred.complete()
+            self.assertIn(name, self.persisted.definitions)
+            self.assertEqual(self.editor.status.text(), "All changes saved")
+
+    def test_failed_read_save_reuses_existing_draft_when_returning_to_labels(self):
+        self.open_label("Combat")
+        self.set_fragments("retryable")
+        self.controller.save_timer.stop()
+        with patch("mod_manager.ui.controllers.labels_controller.load_label_state",
+                   side_effect=OSError("labels file is temporarily unavailable")), patch(
+                       "mod_manager.ui.controllers.labels_controller.prompts.show_error") as show_error:
+            self.controller.save()
+            self.assertIn("temporarily unavailable", self.editor.status.text())
+            self.assertFalse(self.editor.retry.isHidden())
+            self.window._navigate("library")
+            self.window._navigate("labels")
+            show_error.assert_not_called()
+        self.assertEqual(self.window.workspace.current_page, "labels")
+        self.assertEqual(self.editor.terms_edit.draft.preview_terms(), ["retryable"])
+        self.assertFalse(self.editor.retry.isHidden())
+        self.editor.retry.click()
+        self.assertEqual(self.persisted.definitions["Combat"].terms, ["retryable"])
+        self.assertEqual(self.editor.status.text(), "All changes saved")
+
+    def test_in_flight_rename_keeps_latest_name_filter_and_unrelated_saved_change(self):
+        from tests.gui_background import DeferredRunner
+
+        self.window.filters.add("label", "Combat")
+        self.open_label("Combat")
+        deferred = DeferredRunner()
+        with patch.object(self.window.runner, "background", deferred.background):
+            self.editor.name_edit.setText("B")
+            self.editor.name_edit.textEdited.emit("B")
+            self.controller.save()
+            self.editor.name_edit.setText("C")
+            self.editor.name_edit.textEdited.emit("C")
+            self.persisted.assignments["ui.pak"] = ["Combat"]
+            deferred.complete()
+            self.controller.save_timer.stop()
+            self.controller.save()
+            deferred.complete()
+            self.assertNotIn("Combat", self.persisted.definitions)
+            self.assertNotIn("B", self.persisted.definitions)
+            self.assertIn("C", self.persisted.definitions)
+            self.assertEqual(self.persisted.members("combat.pak"), ("C",))
+            self.assertEqual(self.persisted.members("ui.pak"), ("C", "Looks"))
+            self.assertEqual(self.window.filters.labels, ("C",))
+            self.assertEqual(self.editor.status.text(), "All changes saved")
+
+    def test_new_default_label_renamed_while_save_is_in_flight_persists_latest_name(self):
+        from tests.gui_background import DeferredRunner
+
+        deferred = DeferredRunner()
+        self.open_label("Combat")
+        with patch.object(self.window.runner, "background", deferred.background):
+            self.editor.toolbar.buttons["add"].click()
+            default_name = self.controller.selected
+            self.controller.save()
+            self.editor.name_edit.setText("Renamed default")
+            self.editor.name_edit.textEdited.emit("Renamed default")
+            deferred.complete()
+            self.controller.save_timer.stop()
+            self.controller.save()
+            deferred.complete()
+            self.assertNotIn(default_name, self.persisted.definitions)
+            self.assertIn("Renamed default", self.persisted.definitions)
+            self.assertEqual(self.editor.status.text(), "All changes saved")
+
+    def test_snapshot_failure_after_label_save_is_reported_without_reverting_saved_status(self):
+        from tests.gui_background import DeferredRunner
+
+        deferred = DeferredRunner()
+        self.open_label("Combat")
+        with patch.object(self.window.runner, "background", deferred.background):
+            self.editor.toolbar.buttons["add"].click()
+            name = self.controller.selected
+            with patch("mod_manager.ui.controllers.library_controller.load_library_snapshot",
+                       side_effect=RuntimeError("snapshot refresh failed")):
+                self.controller.save()
+                deferred.complete()
+            self.assertIn(name, self.persisted.definitions)
+            self.assertEqual(self.editor.status.text(), "All changes saved")
+            self.assertIn("snapshot refresh failed", self.window.library.error)
+            self.editor.toolbar.buttons["add"].click()
+            later_name = self.controller.selected
+            self.controller.save()
+            deferred.complete()
+            self.assertIn(later_name, self.persisted.definitions)
+
     def test_conflicting_saved_fragments_keep_draft_and_offer_reload(self):
         self.open_label("Looks")
         self.set_fragments("new")

@@ -88,8 +88,11 @@ class ThemeManager(QtCore.QObject):
     def on_system_appearance_changed(self, *_args) -> None:
         if self._applying:
             return
-        self._system_palette = None
+        self.invalidate_system_palette()
         self.apply()
+
+    def invalidate_system_palette(self) -> None:
+        self._system_palette = None
 
     def system_palette(self) -> QtGui.QPalette:
         if self._system_palette is None:

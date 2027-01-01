@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 from PySide6 import QtCore, QtWidgets
-from weakref import WeakSet
 from shiboken6 import isValid
 
 from ..motion import motion_for
@@ -13,7 +12,7 @@ class InteractionController(QtCore.QObject):
     def __init__(self, window):
         super().__init__(window)
         self.window = window
-        self.areas = WeakSet()
+        self.overlays: dict[int, OverlayScrollArea] = {}
         self.closed = False
         QtWidgets.QApplication.instance().installEventFilter(self)
 
@@ -31,8 +30,9 @@ class InteractionController(QtCore.QObject):
                     obj.setMouseTracking(True)
                     if not obj.isEnabled():
                         obj.viewport().setCursor(QtCore.Qt.ArrowCursor)
-                if isinstance(obj, QtWidgets.QAbstractScrollArea) and getattr(obj, "_overlay_scrollbars", None) is not None:
-                    self.areas.add(obj)
+                overlay = getattr(obj, "_overlay_scrollbars", None)
+                if overlay is not None:
+                    self._track_overlay(overlay)
         elif kind == QtCore.QEvent.MouseMove and isinstance(obj, QtWidgets.QWidget):
             view = obj.parentWidget()
             if isinstance(view, QtWidgets.QAbstractItemView) and obj is view.viewport() and motion_for(view) is self.window.motion:
@@ -44,13 +44,22 @@ class InteractionController(QtCore.QObject):
         return False
 
     def _attach_area(self, area):
-        if not self.closed:
+        if self.closed or not isValid(area):
+            return
+        if area._overlay_scrollbars is None:
             area._overlay_scrollbars = OverlayScrollArea(area)
-            self.areas.add(area)
+        self._track_overlay(area._overlay_scrollbars)
+
+    def _track_overlay(self, overlay: OverlayScrollArea) -> None:
+        key = id(overlay)
+        if key not in self.overlays:
+            self.overlays[key] = overlay
+            overlay.destroyed.connect(lambda _object=None: self.overlays.pop(key, None))
 
     def shutdown(self):
         self.closed = True
         QtWidgets.QApplication.instance().removeEventFilter(self)
-        for area in tuple(self.areas):
-            if isValid(area) and area._overlay_scrollbars is not None:
-                area._overlay_scrollbars.shutdown()
+        for overlay in tuple(self.overlays.values()):
+            if isValid(overlay) and isValid(overlay.area):
+                overlay.shutdown()
+        self.overlays.clear()

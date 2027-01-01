@@ -1,21 +1,48 @@
 from __future__ import annotations
 
-from datetime import datetime
-
-from PySide6 import QtCore, QtGui, QtWidgets
+from PySide6 import QtCore, QtWidgets
 
 from ...i18n import t
-from ...models import ModItem
 from ...settings_schema import spec_for
 from ...trash import preview_path
 from ..image_cache import ImageCache
-from ..theme.colors import build_palette
+from ..models.trash_model import TrashTableModel
 from ..theme import tokens
-from .item_feedback import ItemFeedback, AnimatedItemDelegate
+from ..theme.colors import build_palette
+from .collection_page import configure_tiles
+from .item_feedback import AnimatedItemDelegate, ItemFeedback
 from .segmented_control import SegmentedControl
-from .trash_cards import TRASH_DAYS_ROLE, TRASH_ENTRY_ROLE, TrashTileDelegate, days_text
 from .style_utils import apply_margins
 from .toolbar import IconToolbar
+from .trash_cards import TrashTileDelegate
+
+
+class TrashItems(QtWidgets.QStackedWidget):
+    def __init__(self, model: TrashTableModel, delegate: TrashTileDelegate, parent: QtWidgets.QWidget):
+        super().__init__(parent)
+        self.table = QtWidgets.QTableView(self)
+        self.table.setModel(model)
+        self.table.setSelectionBehavior(QtWidgets.QAbstractItemView.SelectionBehavior.SelectRows)
+        self.table.setSelectionMode(QtWidgets.QAbstractItemView.SelectionMode.ExtendedSelection)
+        self.table.setEditTriggers(QtWidgets.QAbstractItemView.EditTrigger.NoEditTriggers)
+        self.table.horizontalHeader().setSectionResizeMode(QtWidgets.QHeaderView.ResizeMode.ResizeToContents)
+        self.table.horizontalHeader().setStretchLastSection(False)
+        self.table.verticalHeader().hide()
+        self.table.verticalHeader().setDefaultSectionSize(tokens.TABLE_ROW_HEIGHT)
+        self.table.setShowGrid(False)
+        self.table.setItemDelegate(AnimatedItemDelegate(self.table))
+
+        self.tiles = QtWidgets.QListView(self)
+        configure_tiles(self.tiles, self.table.selectionModel(), delegate)
+        self.tiles.setEditTriggers(QtWidgets.QAbstractItemView.EditTrigger.NoEditTriggers)
+        self.tiles.setHorizontalScrollBarPolicy(QtCore.Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+
+        for view in (self.table, self.tiles):
+            ItemFeedback(view)
+            self.addWidget(view)
+
+    def stretch_name_column(self) -> None:
+        self.table.horizontalHeader().setSectionResizeMode(0, QtWidgets.QHeaderView.ResizeMode.Stretch)
 
 
 class TrashView(QtWidgets.QWidget):
@@ -31,37 +58,11 @@ class TrashView(QtWidgets.QWidget):
         self.cfg = cfg if cfg is not None else {}
         self.mode = self.cfg.get("trash_view_mode", "list")
         self.images = ImageCache(runner, lambda cfg, _name: cfg.get("trash_preview"), self) if runner else None
-        self.model = QtGui.QStandardItemModel(self)
-        self.model.operation_frames = {}
-        self.model.operation_states = {}
-        self.table = QtWidgets.QTableView(self)
-        self.table.setModel(self.model)
-        self.table.setSelectionBehavior(QtWidgets.QAbstractItemView.SelectRows)
-        self.table.setSelectionMode(QtWidgets.QAbstractItemView.ExtendedSelection)
-        self.table.setEditTriggers(QtWidgets.QAbstractItemView.NoEditTriggers)
-        self.table.horizontalHeader().setSectionResizeMode(QtWidgets.QHeaderView.ResizeToContents)
-        self.table.horizontalHeader().setStretchLastSection(False)
-        self.table.verticalHeader().hide()
-        self.table.verticalHeader().setDefaultSectionSize(tokens.TABLE_ROW_HEIGHT)
-        self.table.setShowGrid(False)
-        self.table.setItemDelegate(AnimatedItemDelegate(self.table))
-        self.tiles = QtWidgets.QListView(self)
-        self.tiles.setModel(self.model)
-        self.tiles.setSelectionModel(self.table.selectionModel())
-        self.tiles.setViewMode(QtWidgets.QListView.IconMode)
-        self.tiles.setResizeMode(QtWidgets.QListView.Adjust)
-        self.tiles.setMovement(QtWidgets.QListView.Static)
-        self.tiles.setSelectionMode(QtWidgets.QAbstractItemView.ExtendedSelection)
-        self.tiles.setEditTriggers(QtWidgets.QAbstractItemView.NoEditTriggers)
-        self.tiles.setUniformItemSizes(True)
-        self.tiles.setHorizontalScrollBarPolicy(QtCore.Qt.ScrollBarAlwaysOff)
+        self.model = TrashTableModel(self)
         self.tile_delegate = TrashTileDelegate(self.cfg, self.images, build_palette("light"), self)
-        self.tiles.setItemDelegate(self.tile_delegate)
-        ItemFeedback(self.table)
-        ItemFeedback(self.tiles)
-        self.stack = QtWidgets.QStackedWidget(self)
-        self.stack.addWidget(self.table)
-        self.stack.addWidget(self.tiles)
+        self.stack = TrashItems(self.model, self.tile_delegate, self)
+        self.table = self.stack.table
+        self.tiles = self.stack.tiles
         spec = spec_for("trash_view_mode")
         self.mode_control = SegmentedControl((
             ("list", t("trash_list"), "list", spec.tooltip),
@@ -73,12 +74,7 @@ class TrashView(QtWidgets.QWidget):
             self.images.ready.connect(lambda _key: self.tiles.viewport().update())
         self.status = QtWidgets.QLabel(t("trash_empty"), self)
         self.status.setWordWrap(True)
-        self.toolbar = IconToolbar(self)
-        section = self.toolbar.add_section("trash", t("trash"))
-        section.add_text_action("restore", t("trash_restore"), "reset", t("trash_restore_help"), self.restoreRequested.emit)
-        section.add_text_action("delete", t("trash_delete"), "delete", t("trash_delete_help"), self.deleteRequested.emit)
-        section.add_text_action("refresh", t("refresh"), "refresh", t("refresh"), self.refreshRequested.emit)
-        self.toolbar.add_stretch()
+        self.toolbar = self._build_toolbar()
         layout = apply_margins(QtWidgets.QVBoxLayout(self), spacing=tokens.SPACE_LG)
         layout.addWidget(self.mode_control)
         layout.addWidget(self.status)
@@ -93,6 +89,15 @@ class TrashView(QtWidgets.QWidget):
         self.update_actions()
         self.set_mode(self.mode, persist=False)
 
+    def _build_toolbar(self) -> IconToolbar:
+        toolbar = IconToolbar(self)
+        section = toolbar.add_section("trash", t("trash"))
+        section.add_text_action("restore", t("trash_restore"), "reset", t("trash_restore_help"), self.restoreRequested.emit)
+        section.add_text_action("delete", t("trash_delete"), "delete", t("trash_delete_help"), self.deleteRequested.emit)
+        section.add_text_action("refresh", t("refresh"), "refresh", t("refresh"), self.refreshRequested.emit)
+        toolbar.add_stretch()
+        return toolbar
+
     def set_mode(self, mode, *, persist=True):
         self.mode = mode if mode in ("list", "tiles") else "list"
         self.mode_control.set_value(self.mode)
@@ -101,11 +106,7 @@ class TrashView(QtWidgets.QWidget):
             self.modeChanged.emit(self.mode)
 
     def refresh_days(self):
-        for row, entry in enumerate(self.entries):
-            item = self.model.item(row)
-            text = days_text(entry)
-            if item.data(TRASH_DAYS_ROLE) != text:
-                item.setData(text, TRASH_DAYS_ROLE)
+        self.model.refresh_days()
 
     def selected_entries(self):
         rows = {index.row() for index in self.table.selectionModel().selectedIndexes()}
@@ -127,28 +128,16 @@ class TrashView(QtWidgets.QWidget):
             self.refresh_days()
             return
         selected = {entry.identifier for entry in self.selected_entries()}
-        self.entries = list(entries)
+        self.entries = entries
         self._preview_paths = previews
-        self.model.clear()
-        self.model.setHorizontalHeaderLabels([t("mod"), t("game"), t("trash_deleted_at"), t("trash_expires_at"), t("state")])
-        self.table.horizontalHeader().setSectionResizeMode(0, QtWidgets.QHeaderView.Stretch)
-        for entry, preview in zip(entries, previews):
-            state = t("trash_incomplete") if entry.missing else t("trash_ready")
-            deleted = datetime.fromisoformat(entry.data["deleted_at"]).astimezone().strftime("%Y-%m-%d %H:%M")
-            expires = datetime.fromisoformat(entry.data["expires_at"]).astimezone().strftime("%Y-%m-%d %H:%M")
-            values = (entry.name, entry.data["profile_name"], deleted, expires, state)
-            items = [QtGui.QStandardItem(value) for value in values]
-            for item in items:
-                item.setToolTip(str(entry.root) + "\n" + state)
-            for item in items:
-                item.setEditable(False)
-                item.setToolTip(item.toolTip() + chr(10) + expires)
-            items[0].setData(entry, TRASH_ENTRY_ROLE)
-            items[0].setData(ModItem(entry.name, entry.path, preview, False, False), QtCore.Qt.UserRole)
-            self.model.appendRow(items)
+        self.model.reset_entries()
+        self.stack.stretch_name_column()
+        for row, (entry, preview) in enumerate(zip(entries, previews)):
+            self.model.append_entry(entry, preview)
             if entry.identifier in selected:
-                index = self.model.index(self.model.rowCount() - 1, 0)
-                self.table.selectionModel().select(index, QtCore.QItemSelectionModel.Select | QtCore.QItemSelectionModel.Rows)
+                index = self.model.index(row, 0)
+                flags = QtCore.QItemSelectionModel.SelectionFlag
+                self.table.selectionModel().select(index, flags.Select | flags.Rows)
         self.status.setText(t("trash_help") if entries else t("trash_empty"))
         self.status.setVisible(not entries)
         self.update_actions()

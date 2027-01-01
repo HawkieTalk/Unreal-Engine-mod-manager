@@ -89,7 +89,11 @@ class QuickToolsGuiTests(WindowTestCase):
         self.show_library()
         self.assertEqual([button.text() for button in self.window.quick_tools.buttons], ["First"])
 
-        self.window.games.select(second["id"])
+        self.window.workspace.navigation["games"].click()
+        self.window.games_list.setCurrentRow(1)
+        self.window.games_page_toolbar.button("select").click()
+        self.assertEqual(self.window.cfg["active_game_profile_id"], second["id"])
+        self.assertEqual(self.window.workspace.current_page, "library")
         self.assertEqual([button.text() for button in self.window.quick_tools.buttons], ["Second"])
         self.assertTrue(self.window.quick_tools.isVisible())
         self.window.games.select(empty["id"])

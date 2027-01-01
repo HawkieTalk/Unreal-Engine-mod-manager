@@ -146,11 +146,13 @@ class IconToolbar(QtWidgets.QWidget):
     def button(self, key: str) -> QtWidgets.QAbstractButton | None:
         return self.buttons.get(key)
 
-    def connect(self, handlers: dict) -> None:
+    def connect_actions(self, handlers: dict) -> None:
         for key, handler in handlers.items():
             button = self.button(key)
             if button is not None:
                 button.clicked.connect(lambda _checked=False, run=handler: run())
+
+    connect = connect_actions
 
     def set_enabled(self, key: str, enabled: bool) -> None:
         button = self.button(key)

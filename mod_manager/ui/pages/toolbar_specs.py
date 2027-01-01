@@ -2,6 +2,8 @@ from __future__ import annotations
 
 from ...i18n import t
 
+PAGE_SECTION = ("page", t("page"), ())
+
 MODS_TOOLBAR_SECTIONS = (
     ("filter", t('search'), ()),
     ("show", t('show'), ()),
@@ -27,7 +29,7 @@ MODS_ACTION_SECTIONS = (
         ("set_image", "image", t('set_preview_image_for_selected_mods_from_the_clipboard_or_a_file_confirm')),
         ("add_images", "add", t("add_mod_images_help")),
     )),
-    ("page", t('page'), ()),
+    PAGE_SECTION,
 )
 
 PRESETS_TOOLBAR_SECTIONS = (
@@ -36,7 +38,7 @@ PRESETS_TOOLBAR_SECTIONS = (
         ("toggle", "toggle", t('toggle_selected_presets')),
         ("delete", "delete", t('delete_selected_presets')),
     )),
-    ("page", t('page'), ()),
+    PAGE_SECTION,
 )
 
 BROKEN_TOOLBAR_SECTIONS = (
