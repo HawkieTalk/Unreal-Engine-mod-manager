@@ -818,12 +818,11 @@ class ModManagerGui(QtWidgets.QMainWindow):
             self.library.ensure_refresh()
 
     def _run_action(self, label: str, worker: Callable, done: Callable | None = None, file_key: str = "global",
-                    *, mod_names=(), preset_names=(), barrier=False, prepare=None, config=None, front=False) -> None:
+                    *, mod_names=(), preset_names=(), barrier=False, prepare=None, config=None, front=False,
+                    on_error: Callable[[Exception], None] | None = None) -> None:
         pinned = deepcopy(self.cfg if config is None else config)
 
         def work():
-            from .controllers.library_controller import load_library_snapshot
-
             result, error, snapshot, snapshot_error = None, None, None, None
             try:
                 result = worker()
@@ -831,28 +830,40 @@ class ModManagerGui(QtWidgets.QMainWindow):
                 error = failure
             try:
                 if not barrier:
+                    from .controllers.library_controller import load_library_snapshot
+
                     snapshot = load_library_snapshot(pinned)
-            except (OSError, ValueError) as failure:
+            except Exception as failure:
+                if on_error is None and not isinstance(failure, (OSError, ValueError)):
+                    raise
                 snapshot_error = failure
             return result, error, snapshot, snapshot_error
 
         def completed(outcome):
             result, error, snapshot, snapshot_error = outcome
             selected = self._selected_mod_names()
-            applicable = snapshot is not None and all(pinned.get(key) == self.cfg.get(key)
-                                                      for key in ("active_game_profile_id", "mods_source_dir", "game_mods_dir"))
+            current_profile = all(pinned.get(key) == self.cfg.get(key)
+                                  for key in ("active_game_profile_id", "mods_source_dir", "game_mods_dir"))
+            applicable = snapshot is not None and current_profile
+            refresh_failed = snapshot_error is not None and (current_profile or on_error is None)
             if applicable:
                 self.library.accept_operation(snapshot, selected, render=False)
-            elif snapshot_error is not None:
+            elif refresh_failed:
+                if on_error is not None:
+                    self.library.loading = False
                 self.library.error = t("library_refresh_failed", error=str(snapshot_error))
                 self.library.changed.emit()
             self._applying_operation_result = applicable
             self._operation_selected_names = selected
             try:
-                if error is not None:
+                if error is not None and on_error is not None:
+                    on_error(error)
+                elif error is not None:
                     self.runner.failed.emit(str(error))
                 elif done is not None:
                     done(result)
+                if refresh_failed and on_error is not None and error is None:
+                    self._set_status(self.library.error)
             finally:
                 self._applying_operation_result = False
                 if applicable:
@@ -870,7 +881,8 @@ class ModManagerGui(QtWidgets.QMainWindow):
             return accepted
 
         self.runner.run(label, work, completed, file_key, config=pinned, mod_names=mod_names,
-                        preset_names=preset_names, blocking=False, barrier=barrier, prepare=before, front=front)
+                        preset_names=preset_names, blocking=False, barrier=barrier, prepare=before, front=front,
+                        on_error=on_error)
 
     def _poll_workers(self) -> None:
         self.runner.poll()

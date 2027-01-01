@@ -604,6 +604,7 @@
   "reload_saved_labels": "Reload saved labels",
   "discard_label_draft": "Discard pending label edits and load the saved labels?",
   "label_save_conflict": "Saved labels changed while you were editing the same values. Your edits are retained. Reload saved labels to resolve the conflict.",
+  "label_save_failed": "Could not save labels. {error}",
   "show": "Show",
   "all": "All",
   "active_filters": "Active search and label filters. Use Delete or Backspace to remove the focused filter.",
