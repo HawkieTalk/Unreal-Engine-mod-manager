@@ -6,6 +6,7 @@ from PySide6 import QtCore, QtGui, QtWidgets
 from shiboken6 import isValid
 
 from .theme import colors, tokens
+from .widgets.window_background import has_transparent_background
 
 
 def motion_for(widget):
@@ -67,7 +68,8 @@ class MotionController(QtCore.QObject):
         if isinstance(obj, QtWidgets.QWidget) and event.type() in (QtCore.QEvent.Polish, QtCore.QEvent.Show):
             if motion_for(obj) is self:
                 self.attach(obj)
-                if event.type() == QtCore.QEvent.Show and isinstance(obj, QtWidgets.QDialog):
+                if (event.type() == QtCore.QEvent.Show and isinstance(obj, QtWidgets.QDialog)
+                        and not has_transparent_background(obj)):
                     if not isinstance(obj, (QtWidgets.QMessageBox, QtWidgets.QFileDialog, QtWidgets.QInputDialog)):
                         self.animate(obj, "dialog", 0.0, 1.0, obj.setWindowOpacity, tokens.MOTION_CONTENT_MS)
         return False

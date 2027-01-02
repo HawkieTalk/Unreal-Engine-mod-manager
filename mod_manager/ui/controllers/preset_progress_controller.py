@@ -3,7 +3,7 @@ from __future__ import annotations
 from collections import Counter
 from threading import Event
 
-from PySide6 import QtCore
+from PySide6 import QtCore, QtGui
 
 from ...i18n import t
 from ...models import OperationItem, OperationResult
@@ -28,6 +28,7 @@ class PresetProgressController(QtCore.QObject):
         window.motion.enabledChanged.connect(self._set_motion_enabled)
         self.strip.set_motion_enabled(window.motion.enabled)
         self.active = False
+        self._transparency = 0
 
     def start(self, plan: PresetPlan, stop: Event) -> None:
         self.dismiss()
@@ -43,6 +44,7 @@ class PresetProgressController(QtCore.QObject):
         self.dialog = OperationProgressDialog(
             self.window, t("preset_progress_title"), cancel_text=t("cancel"),
             hide_text=t("operation_progress_hide"), close_text=t("operation_progress_close"),
+            background_color=lambda: QtGui.QColor(self.window.theme.palette.bg),
         )
         self.dialog.collapseRequested.connect(self.collapse)
         self.dialog.cancelRequested.connect(self.cancel)
@@ -50,8 +52,22 @@ class PresetProgressController(QtCore.QObject):
         self.dialog.set_motion_enabled(self.window.motion.enabled)
         self.dialog.set_active(True)
         self.dialog.set_cancel_available(True)
+        self._apply_dialog_background()
         self._render()
         self.restore()
+
+    def set_background_transparency(self, transparency: int) -> None:
+        if self._transparency != transparency:
+            self._transparency = transparency
+            self._apply_dialog_background()
+
+    def _apply_dialog_background(self) -> None:
+        if self.dialog is not None:
+            if self._transparency:
+                self.window.motion.stop(self.dialog, "dialog")
+                if self.dialog.windowOpacity() < 1.0:
+                    self.dialog.setWindowOpacity(1.0)
+            self.dialog.set_background_transparency(self._transparency)
 
     def collapse(self) -> None:
         if self.dialog is not None:
@@ -143,6 +159,7 @@ class PresetProgressController(QtCore.QObject):
         self.dialog.set_cancel_available(False)
         self.detail = ""
         self._render(state, error, refresh_error)
+        self.collapse()
 
     def _outcome_state(self) -> str:
         if self.outcomes["partial"] or self.outcomes["skipped"] or self.outcomes["warning"]:

@@ -75,13 +75,18 @@ class PresetProgressGuiTests(WindowTestCase):
         self.assertIn("Skipped: 1", self._dialog_text())
         self.assertIn("Failed: 1", self._dialog_text())
         self.assertIn("Completed with issues", self._dialog_text())
+        self.assertFalse(progress.dialog.isVisible())
+        self.assertTrue(progress.strip.isVisible())
+        self.assertIn("Completed with issues", progress.strip.accessibleDescription())
 
-    def test_cancel_leaves_partial_result_available_in_collapsed_strip(self):
+    def test_cancel_automatically_collapses_and_leaves_the_same_result_available(self):
         progress = self.window.preset_progress
         installed = OperationItem("ui.pak", "installed", True, "")
         stop_status = []
+        dialogs = []
 
         def work(_plan, *, decisions, should_cancel):
+            dialogs.append(progress.dialog)
             self._deliver("preset_execution_validated")
             self._deliver("toggling_presets", preset_name="ui", preset_state="started")
             self._deliver("progress_installing", installed.name, item_action="install", item_state="started")
@@ -91,7 +96,6 @@ class PresetProgressGuiTests(WindowTestCase):
             stop_status.append(should_cancel())
             self._deliver("progress_installing", installed.name, item_action="install",
                           item_state="finished", item_result=installed)
-            progress.dialog.close()
             return OperationResult((installed,), cancelled=should_cancel())
 
         self._apply(work)
@@ -99,6 +103,8 @@ class PresetProgressGuiTests(WindowTestCase):
         self.assertTrue(progress.strip.isVisible())
         self.assertFalse(progress.dialog.isVisible())
         QtTest.QTest.keyClick(progress.strip, QtCore.Qt.Key.Key_Space)
+        self.assertIs(progress.dialog, dialogs[0])
+        self.assertTrue(progress.dialog.isVisible())
         self.assertIn("Cancelled", self._dialog_text())
         self.assertIn("Installed: 1 · Remaining: 2", self._dialog_text())
         progress.dialog.close()
@@ -111,7 +117,33 @@ class PresetProgressGuiTests(WindowTestCase):
             raise OSError("Synthetic preset error")
 
         self._apply(work)
+        progress = self.window.preset_progress
+        self.assertFalse(progress.dialog.isVisible())
+        self.assertTrue(progress.strip.isVisible())
+        self.assertIn("Failed", progress.strip.accessibleDescription())
+        progress.strip.click()
+        self.assertTrue(progress.dialog.isVisible())
         self.assertIn("Failed", self._dialog_text())
         self.assertIn("Synthetic preset error", self._dialog_text())
         self.assertEqual(self.window.errors.model.rowCount(), 1)
         self.assertFalse(self.window.preset_progress.active)
+
+    def test_success_automatically_collapses_and_restores_completed_result(self):
+        item = OperationItem("ui.pak", "installed", True, "")
+        progress = self.window.preset_progress
+        dialogs = []
+
+        def work(_plan, *, decisions, should_cancel):
+            dialogs.append(progress.dialog)
+            self._deliver("preset_execution_validated")
+            return OperationResult((item,))
+
+        self._apply(work)
+        self.assertFalse(dialogs[0].isVisible())
+        self.assertTrue(progress.strip.isVisible())
+        progress.strip.click()
+        self.assertIs(progress.dialog, dialogs[0])
+        self.assertTrue(progress.dialog.isVisible())
+        self.assertFalse(progress.strip.isVisible())
+        self.assertEqual(progress.dialog.summary.text(), "Completed")
+        self.assertFalse(progress.dialog.close_button.isHidden())

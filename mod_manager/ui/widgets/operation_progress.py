@@ -1,14 +1,27 @@
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import dataclass
 
 from PySide6 import QtCore, QtGui, QtWidgets
 
 from ..theme import colors, tokens
+from .operation_progress_strip import OperationProgressStrip as OperationProgressStrip
 from .style_utils import apply_margins, set_variant
+from .window_background import WindowBackground
 
 
 _STEP_STATES = {"pending", "running", "current", "completed", "partial", "failed", "cancelled", "skipped"}
+
+
+def _wrapped_label(parent: QtWidgets.QWidget, text: str = "") -> QtWidgets.QLabel:
+    label = QtWidgets.QLabel(text, parent)
+    label.setWordWrap(True)
+    label.setTextFormat(QtCore.Qt.TextFormat.PlainText)
+    policy = label.sizePolicy()
+    policy.setHorizontalPolicy(QtWidgets.QSizePolicy.Policy.Ignored)
+    label.setSizePolicy(policy)
+    return label
 
 
 @dataclass(frozen=True)
@@ -105,12 +118,8 @@ class _ProgressStepRow(QtWidgets.QWidget):
         super().__init__(parent)
         self.step = step
         self.marker = _StepMarker(step.state, first, last, self)
-        self.title = QtWidgets.QLabel(step.title, self)
-        self.title.setWordWrap(True)
-        self.title.setTextFormat(QtCore.Qt.TextFormat.PlainText)
-        self.detail = QtWidgets.QLabel(self)
-        self.detail.setWordWrap(True)
-        self.detail.setTextFormat(QtCore.Qt.TextFormat.PlainText)
+        self.title = _wrapped_label(self, step.title)
+        self.detail = _wrapped_label(self)
         set_variant(self.detail, "muted")
         self.progress = QtWidgets.QProgressBar(self)
         self.progress.setTextVisible(False)
@@ -157,7 +166,8 @@ class OperationProgressDialog(QtWidgets.QDialog):
     cancelRequested = QtCore.Signal()
     dismissed = QtCore.Signal()
 
-    def __init__(self, parent, title: str, *, cancel_text: str, hide_text: str, close_text: str):
+    def __init__(self, parent, title: str, *, cancel_text: str, hide_text: str, close_text: str,
+                 background_color: Callable[[], QtGui.QColor] | None = None):
         super().__init__(parent)
         self._active = True
         self._cancel_available = False
@@ -166,28 +176,36 @@ class OperationProgressDialog(QtWidgets.QDialog):
         self._steps: tuple[ProgressStep, ...] = ()
         self._rows: list[_ProgressStepRow] = []
         self._motion_enabled = True
+        self._background_color = background_color
+        self._screen: QtGui.QScreen | None = None
+        self._fit_timer = QtCore.QTimer(self, singleShot=True)
+        self._fit_timer.timeout.connect(self._fit_to_content)
         self.setWindowTitle(title)
         self.setWindowFlags(self.windowFlags() | QtCore.Qt.WindowType.WindowMinimizeButtonHint)
-        self.resize(*tokens.OPERATION_PROGRESS_DIALOG_SIZE)
         self.setModal(False)
         self.setAccessibleName(title)
         layout = apply_margins(QtWidgets.QVBoxLayout(self), tokens.DETAIL_MARGIN, tokens.SPACE_MD)
-        self.summary = QtWidgets.QLabel(self)
-        self.summary.setWordWrap(True)
-        self.summary.setTextFormat(QtCore.Qt.TextFormat.PlainText)
-        set_variant(self.summary, "muted")
-        layout.addWidget(self.summary)
+        layout.setSizeConstraint(QtWidgets.QLayout.SizeConstraint.SetNoConstraint)
         self.scroll = QtWidgets.QScrollArea(self)
         self.scroll.setWidgetResizable(True)
         self.scroll.setFrameShape(QtWidgets.QFrame.Shape.NoFrame)
-        self.rows_host = QtWidgets.QWidget(self.scroll)
+        self.scroll.setHorizontalScrollBarPolicy(QtCore.Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.scroll.setVerticalScrollBarPolicy(QtCore.Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.content = QtWidgets.QWidget(self.scroll)
+        self.content.installEventFilter(self)
+        self.content_layout = apply_margins(QtWidgets.QVBoxLayout(self.content), None, tokens.SPACE_MD)
+        self.summary = _wrapped_label(self.content)
+        set_variant(self.summary, "muted")
+        self.content_layout.addWidget(self.summary)
+        self.rows_host = QtWidgets.QWidget(self.content)
         self.rows_layout = apply_margins(QtWidgets.QVBoxLayout(self.rows_host), None, 0)
         self.rows_layout.addStretch(1)
-        self.scroll.setWidget(self.rows_host)
+        self.content_layout.addWidget(self.rows_host, 1)
+        self.scroll.setWidget(self.content)
         layout.addWidget(self.scroll, 1)
         self.actions = QtWidgets.QHBoxLayout()
         self.actions.setSpacing(tokens.SPACE_SM)
-        self.actions.addStretch(1)
+        self.actions.setAlignment(QtCore.Qt.AlignmentFlag.AlignRight)
         self.cancel_button = QtWidgets.QPushButton(cancel_text, self)
         self.hide_button = QtWidgets.QPushButton(hide_text, self)
         self.close_button = QtWidgets.QPushButton(close_text, self)
@@ -198,8 +216,11 @@ class OperationProgressDialog(QtWidgets.QDialog):
         self.actions.addWidget(self.hide_button)
         self.actions.addWidget(self.close_button)
         layout.addLayout(self.actions)
+        self._background = WindowBackground(self, transparent_children=(self.scroll.viewport(), self.content))
         self.set_active(True)
         self.set_cancel_available(False)
+        self.set_summary("")
+        self.resize(tokens.OPERATION_PROGRESS_DIALOG_WIDTH, self.minimumSizeHint().height())
 
     @property
     def steps(self) -> tuple[ProgressStep, ...]:
@@ -213,6 +234,7 @@ class OperationProgressDialog(QtWidgets.QDialog):
         else:
             for row in self._rows:
                 self.rows_layout.removeWidget(row)
+                row.hide()
                 row.deleteLater()
             self._rows = []
             for index, step in enumerate(self._steps):
@@ -220,27 +242,116 @@ class OperationProgressDialog(QtWidgets.QDialog):
                 row.set_step(step, self._motion_enabled)
                 self.rows_layout.insertWidget(self.rows_layout.count() - 1, row)
                 self._rows.append(row)
-        self.rows_host.adjustSize()
+        self.rows_host.setVisible(bool(self._rows))
+        self._schedule_fit()
 
     def set_summary(self, summary: str) -> None:
         self.summary.setText(summary)
         self.summary.setVisible(bool(summary))
         self.setAccessibleDescription(summary)
+        self._schedule_fit()
 
     def set_active(self, active: bool) -> None:
         self._active = bool(active)
         self.hide_button.setVisible(self._active)
         self.close_button.setVisible(not self._active)
         self.cancel_button.setVisible(self._active and self._cancel_available)
+        self._schedule_fit()
 
     def set_motion_enabled(self, enabled: bool) -> None:
         self._motion_enabled = bool(enabled)
         for row, step in zip(self._rows, self._steps):
             row.set_step(step, self._motion_enabled)
+        self._schedule_fit()
 
     def set_cancel_available(self, available: bool) -> None:
         self._cancel_available = bool(available)
         self.cancel_button.setVisible(self._active and self._cancel_available)
+        self._schedule_fit()
+
+    def set_background_transparency(self, transparency: int) -> None:
+        self._background.apply(transparency)
+
+    def paintEvent(self, event: QtGui.QPaintEvent) -> None:
+        if self._background.transparency:
+            color = self._background_color() if self._background_color else self.palette().window().color()
+            self._background.paint(event, color)
+        super().paintEvent(event)
+
+    def _schedule_fit(self) -> None:
+        if self.isVisible():
+            self._fit_timer.start()
+
+    def eventFilter(self, watched: QtCore.QObject, event: QtCore.QEvent) -> bool:
+        if watched is self.content and event.type() == QtCore.QEvent.Type.LayoutRequest:
+            self._schedule_fit()
+        return super().eventFilter(watched, event)
+
+    def _watch_screen(self, screen: QtGui.QScreen) -> None:
+        if self._screen is not screen:
+            if self._screen is not None:
+                self._screen.availableGeometryChanged.disconnect(self._schedule_fit)
+            self._screen = screen
+            screen.availableGeometryChanged.connect(self._schedule_fit)
+        self._schedule_fit()
+
+    def showEvent(self, event: QtGui.QShowEvent) -> None:
+        super().showEvent(event)
+        handle = self.windowHandle()
+        if self._screen is None and handle is not None:
+            handle.screenChanged.connect(self._watch_screen)
+            self._watch_screen(handle.screen())
+        self._fit_to_content()
+        self._schedule_fit()
+
+    def resizeEvent(self, event: QtGui.QResizeEvent) -> None:
+        super().resizeEvent(event)
+        if event.oldSize().width() != event.size().width():
+            self._schedule_fit()
+
+    def _fit_to_content(self) -> None:
+        if not self.isVisible():
+            return
+        available = self.screen().availableGeometry()
+        frame = self.windowHandle().frameMargins()
+        layout = self.layout()
+        margins = layout.contentsMargins()
+        max_width = available.width() - frame.left() - frame.right()
+        max_height = available.height() - frame.top() - frame.bottom()
+        horizontal_margin = margins.left() + margins.right()
+        buttons = [button for button in (self.cancel_button, self.hide_button, self.close_button)
+                   if not button.isHidden()]
+        button_widths = [button.sizeHint().width() for button in buttons]
+        width = min(max(self.width(), max(button_widths, default=0) + horizontal_margin), max_width)
+        content_width = max(1, width - horizontal_margin)
+        horizontal_actions = sum(button_widths) + (len(buttons) - 1) * self.actions.spacing() <= content_width
+        self.actions.setDirection(QtWidgets.QBoxLayout.Direction.LeftToRight if horizontal_actions
+                                  else QtWidgets.QBoxLayout.Direction.TopToBottom)
+        has_content = bool(self._steps) or not self.summary.isHidden()
+        self.scroll.setVisible(has_content)
+        fixed_height = margins.top() + margins.bottom() + self.actions.sizeHint().height()
+        content_height = 0
+        if has_content:
+            fixed_height += layout.spacing()
+            content_height = self._content_height_for_width(content_width)
+            requires_scrolling = fixed_height + content_height > max_height
+            if requires_scrolling:
+                scrollbar_width = self.scroll.verticalScrollBar().sizeHint().width()
+                content_height = self._content_height_for_width(max(1, content_width - scrollbar_width))
+            self.scroll.setVerticalScrollBarPolicy(QtCore.Qt.ScrollBarPolicy.ScrollBarAlwaysOn if requires_scrolling
+                                                  else QtCore.Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+            self.content.setMinimumHeight(content_height)
+        self.resize(width, min(fixed_height + content_height, max_height))
+        frame_rect = self.frameGeometry()
+        x = min(max(available.left(), frame_rect.left()), available.right() - frame_rect.width() + 1)
+        y = min(max(available.top(), frame_rect.top()), available.bottom() - frame_rect.height() + 1)
+        displacement = QtCore.QPoint(x, y) - frame_rect.topLeft()
+        if not displacement.isNull():
+            self.move(self.pos() + displacement)
+
+    def _content_height_for_width(self, width: int) -> int:
+        layout = self.content_layout
+        return layout.totalHeightForWidth(width) if layout.hasHeightForWidth() else layout.sizeHint().height()
 
     def collapse(self) -> None:
         if self._dismissed:
@@ -274,116 +385,8 @@ class OperationProgressDialog(QtWidgets.QDialog):
 
     def changeEvent(self, event: QtCore.QEvent) -> None:
         super().changeEvent(event)
-        if (event.type() == QtCore.QEvent.Type.WindowStateChange and not self._dismissed
+        if event.type() in (QtCore.QEvent.Type.FontChange, QtCore.QEvent.Type.StyleChange):
+            self._schedule_fit()
+        elif (event.type() == QtCore.QEvent.Type.WindowStateChange and not self._dismissed
                 and self.windowState() & QtCore.Qt.WindowState.WindowMinimized):
             self.collapse()
-
-
-class OperationProgressStrip(QtWidgets.QPushButton):
-    restoreRequested = QtCore.Signal()
-    expandedHeightChanged = QtCore.Signal(int)
-
-    def __init__(self, parent=None):
-        super().__init__(parent)
-        self._summary = ""
-        self._total: int | None = None
-        self._hovered = False
-        self._motion_enabled = True
-        self.setCheckable(False)
-        self.setFocusPolicy(QtCore.Qt.FocusPolicy.StrongFocus)
-        self.setMinimumWidth(tokens.OPERATION_PROGRESS_STRIP_WIDTH)
-        self.setFixedHeight(tokens.OPERATION_PROGRESS_STRIP_HEIGHT)
-        self.setAccessibleDescription("")
-        layout = apply_margins(QtWidgets.QVBoxLayout(self), (tokens.SPACE_SM, tokens.SPACE_MD,
-                                                               tokens.SPACE_SM, tokens.SPACE_MD), tokens.SPACE_XS)
-        self.label = QtWidgets.QLabel(self)
-        self.label.setSizePolicy(QtWidgets.QSizePolicy.Policy.Ignored, QtWidgets.QSizePolicy.Policy.Preferred)
-        self.label.setTextFormat(QtCore.Qt.TextFormat.PlainText)
-        self.label.setVisible(False)
-        self.bar = QtWidgets.QProgressBar(self)
-        self.bar.setTextVisible(False)
-        self.bar.setFixedHeight(tokens.BORDER_WIDTH + tokens.SPACE_SM)
-        layout.addWidget(self.label)
-        layout.addWidget(self.bar)
-        self.clicked.connect(self.restoreRequested.emit)
-
-    def set_progress(self, summary: str, completed: int | None = None, total: int | None = None,
-                     *, accessible_name: str = "") -> None:
-        self._summary = summary
-        self._total = total
-        self._sync_details()
-        self.setAccessibleName(accessible_name or summary.replace("\n", ". "))
-        description = summary.replace("\n", ". ")
-        if completed is not None and total is not None:
-            description = f"{description}; {completed} / {total}"
-        self.setAccessibleDescription(description)
-        if total is not None and total > 0:
-            self.bar.setRange(0, total)
-            self.bar.setValue(max(0, min(completed or 0, total)))
-        elif self._motion_enabled:
-            self.bar.setRange(0, 0)
-        else:
-            self.bar.setRange(0, 1)
-            self.bar.setValue(0)
-
-    def set_motion_enabled(self, enabled: bool) -> None:
-        self._motion_enabled = bool(enabled)
-        if self._total is None or self._total <= 0:
-            self.bar.setRange(0, 0 if self._motion_enabled else 1)
-            if not self._motion_enabled:
-                self.bar.setValue(0)
-
-    def sizeHint(self) -> QtCore.QSize:
-        return QtCore.QSize(tokens.OPERATION_PROGRESS_STRIP_WIDTH, self.minimumHeight())
-
-    def keyPressEvent(self, event: QtGui.QKeyEvent) -> None:
-        if event.key() in {QtCore.Qt.Key.Key_Return, QtCore.Qt.Key.Key_Enter} and not event.isAutoRepeat():
-            self.click()
-            event.accept()
-            return
-        super().keyPressEvent(event)
-
-    def enterEvent(self, event: QtCore.QEvent) -> None:
-        super().enterEvent(event)
-        self._hovered = True
-        self._sync_details()
-
-    def leaveEvent(self, event: QtCore.QEvent) -> None:
-        super().leaveEvent(event)
-        self._hovered = False
-        self._sync_details()
-
-    def focusInEvent(self, event: QtGui.QFocusEvent) -> None:
-        super().focusInEvent(event)
-        self._sync_details()
-
-    def focusOutEvent(self, event: QtGui.QFocusEvent) -> None:
-        super().focusOutEvent(event)
-        self._sync_details()
-
-    def hideEvent(self, event: QtGui.QHideEvent) -> None:
-        super().hideEvent(event)
-        self._hovered = False
-        self._sync_details()
-
-    def resizeEvent(self, event: QtGui.QResizeEvent) -> None:
-        super().resizeEvent(event)
-        if event.size().width() != event.oldSize().width():
-            self._sync_details()
-
-    def _sync_details(self) -> None:
-        expanded = self.isVisible() and bool(self._summary) and (self._hovered or self.hasFocus())
-        height = tokens.OPERATION_PROGRESS_STRIP_HEIGHT
-        if expanded:
-            metrics = self.label.fontMetrics()
-            margins = self.layout().contentsMargins()
-            width = self.width() - margins.left() - margins.right()
-            lines = [metrics.elidedText(line, QtCore.Qt.TextElideMode.ElideMiddle, width)
-                     for line in self._summary.splitlines()]
-            self.label.setText("\n".join(lines))
-            height += self.label.sizeHint().height()
-        self.label.setVisible(expanded)
-        if self.minimumHeight() != height:
-            self.setFixedHeight(height)
-            self.updateGeometry()
-            self.expandedHeightChanged.emit(height if expanded else 0)

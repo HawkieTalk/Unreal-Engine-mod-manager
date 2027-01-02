@@ -200,9 +200,9 @@ class ModManagerGui(QtWidgets.QMainWindow):
 
         self._build()
         self.detail_carousel.attach(self.detail_scroll)
-        self._apply_background_transparency()
         self.activity = ActivityController(self)
         self.preset_progress = PresetProgressController(self)
+        self._apply_background_transparency()
         self.activity.changed.connect(self._operation_state_changed)
         self.image_prefetch = ImagePrefetchController(self)
         self.runner.actionFinished.connect(self.library.ensure_refresh)
@@ -220,15 +220,10 @@ class ModManagerGui(QtWidgets.QMainWindow):
     def _apply_background_transparency(self) -> None:
         applied = self._window_background.apply(background_transparency(self.cfg))
         self.settings.set_transparency_available(applied)
+        self.preset_progress.set_background_transparency(self._window_background.transparency)
 
     def paintEvent(self, event) -> None:
-        transparency = self._window_background.transparency
-        if transparency:
-            color = QtGui.QColor(self.theme.palette.bg)
-            color.setAlpha(colors.window_background_alpha(transparency))
-            with QtGui.QPainter(self) as painter:
-                painter.setCompositionMode(QtGui.QPainter.CompositionMode_Source)
-                painter.fillRect(event.rect(), color)
+        self._window_background.paint(event, QtGui.QColor(self.theme.palette.bg))
         super().paintEvent(event)
 
     def _setup_com_drop_targets(self) -> None:

@@ -112,10 +112,18 @@ class AnimatedItemDelegate(QtWidgets.QStyledItemDelegate):
         selection = feedback.value(index, "selection", selected)
         hover = feedback.value(index, "hover", hovered)
         if selection > 0 or hover > 0:
+            motion = motion_for(option.widget)
+            if motion is None:
+                super().paint(painter, option, index)
+                return
             option.state &= ~(QtWidgets.QStyle.State_Selected | QtWidgets.QStyle.State_MouseOver)
-            background = blend_color(option.palette.base().color(), option.palette.highlight().color(), selection)
-            background = blend_color(background, option.palette.alternateBase().color(), hover * (1 - selection))
-            painter.fillRect(option.rect, background)
+            theme = motion.window.theme.palette
+            selected_color = QtGui.QColor(*colors.color_channels(theme.accent_fill))
+            selected_color.setAlphaF(selected_color.alphaF() * selection)
+            hover_color = QtGui.QColor(*colors.color_channels(theme.button_hover))
+            hover_color.setAlphaF(hover_color.alphaF() * hover * (1 - selection))
+            painter.fillRect(option.rect, selected_color)
+            painter.fillRect(option.rect, hover_color)
             option.backgroundBrush = QtGui.QBrush(QtCore.Qt.NoBrush)
         super().paint(painter, option, index)
 

@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import unittest
 
-from PySide6 import QtCore, QtTest, QtWidgets
+from PySide6 import QtCore, QtGui, QtTest, QtWidgets
 
 from mod_manager.ui.widgets.operation_progress import OperationProgressDialog, OperationProgressStrip, ProgressStep
 from tests.qt_support import dispose, qt_app
@@ -18,6 +18,17 @@ class OperationProgressWidgetTests(unittest.TestCase):
                                          hide_text="Keep running", close_text="Close")
         self.addCleanup(dispose, dialog)
         return dialog
+
+    def _geometry_dialog(self):
+        self.addCleanup(self.app.setFont, self.app.font())
+        self.app.setFont(QtGui.QFont("Segoe UI", 10))
+        return self.dialog()
+
+    def _wait_for_layout(self, predicate):
+        deadline = QtCore.QDeadlineTimer(1000)
+        while not predicate() and not deadline.hasExpired():
+            QtTest.QTest.qWait(10)
+        return predicate()
 
     def test_steps_are_immutable_and_validate_state_and_counts(self):
         step = ProgressStep("Install item", "current", "Preparing", 1, 3)
@@ -85,6 +96,63 @@ class OperationProgressWidgetTests(unittest.TestCase):
         self.app.processEvents()
         self.assertEqual(collapsed.count(), 1)
         self.assertEqual(cancelled.count(), 0)
+
+    def test_dialog_grows_for_wrapping_and_scrolls_only_when_out_of_room(self):
+        dialog = self._geometry_dialog()
+        step = ProgressStep("Install item", "running", "Preparing files")
+        dialog.set_steps((step,))
+        dialog.show()
+        self.app.processEvents()
+        scrollbar = dialog.scroll.verticalScrollBar()
+        self.assertFalse(scrollbar.isVisible())
+        self.assertEqual(scrollbar.maximum(), 0)
+        compact = dialog.size()
+
+        detail = "A longer description of the current item and its install destination. " * 6
+        dialog.set_steps((ProgressStep(step.title, step.state, detail),))
+        self.assertTrue(self._wait_for_layout(
+            lambda: dialog.height() > compact.height()
+            and not scrollbar.isVisible()
+            and scrollbar.maximum() == 0
+            and dialog.content.height() <= dialog.scroll.viewport().height(),
+        ))
+        wrapped = dialog.height()
+        self.assertEqual(dialog.width(), compact.width())
+        self.assertGreater(wrapped, compact.height())
+        self.assertFalse(dialog.scroll.verticalScrollBar().isVisible())
+
+        dialog.set_summary("Details from the operation summary. " * 400)
+        self.assertTrue(self._wait_for_layout(lambda: dialog.height() > wrapped and scrollbar.isVisible()))
+        self.assertGreater(dialog.height(), wrapped)
+        self.assertTrue(dialog.scroll.verticalScrollBar().isVisible())
+        self.assertGreater(scrollbar.maximum(), 0)
+        self.assertFalse(dialog.scroll.horizontalScrollBar().isVisible())
+        self.assertTrue(dialog.screen().availableGeometry().contains(dialog.frameGeometry()))
+        self.assertTrue(dialog.rect().contains(dialog.hide_button.geometry()))
+
+        dialog.set_summary("")
+        dialog.set_steps((step,))
+        self.assertTrue(self._wait_for_layout(
+            lambda: dialog.size() == compact and not scrollbar.isVisible() and scrollbar.maximum() == 0,
+        ))
+        self.assertEqual(dialog.size(), compact)
+        self.assertFalse(dialog.scroll.verticalScrollBar().isVisible())
+
+    def test_larger_font_refits_a_visible_dialog(self):
+        dialog = self._geometry_dialog()
+        dialog.set_steps((ProgressStep("Apply presets", "running", "Install and remove mods"),))
+        dialog.show()
+        self.app.processEvents()
+        height = dialog.height()
+        font = self.app.font()
+        font.setPointSize(24)
+        self.app.setFont(font)
+        self.app.setStyleSheet(self.app.styleSheet())
+        self.assertTrue(self._wait_for_layout(
+            lambda: dialog.height() > height and not dialog.scroll.verticalScrollBar().isVisible(),
+        ))
+        self.assertGreater(dialog.height(), height)
+        self.assertFalse(dialog.scroll.verticalScrollBar().isVisible())
 
     def test_strip_exposes_progress_and_restores_with_mouse_or_keyboard(self):
         strip = OperationProgressStrip()

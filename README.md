@@ -136,7 +136,7 @@ python build-gui-exe.py --pyz
 - Separate **Install selected / Uninstall selected** and **Install page / Uninstall page** actions show how many mods will change. Page actions affect only the current filtered page.
 - Preset actions open a review of installations, removals, unchanged entries and missing mods before applying changes. Shared mods follow the displayed preset order; unrelated mods keep their current state.
   The progress window shows the current mod and the installed and remaining counts.
-  Hide, minimize, or close the window to keep working in the background. Hover over the progress strip at the bottom of the main window for details, or activate it to reopen the window.
+  Hide, minimize, or close the window to keep working in the background. On completion, the window automatically collapses to the progress strip. Hover over the strip for details or activate it to reopen the window.
   Cancel stops before the next mod and keeps the changes already applied.
 - Archive import shows the future folder tree and the combined selection from all archives. Review the final destinations after resolving name conflicts and before importing.
 - Background operations display their stage and available item progress, followed by success, skipped and failure counts. Import failures join the session error history.
