@@ -58,12 +58,12 @@ class FilterInput(QtWidgets.QWidget):
             self._focus_editor()
             return
         self.owner.motion.stop(self, "filter-input")
-        self.buttons_image = self.launcher.grab()
+        self.buttons_image = self._snapshot(self.launcher)
         self.active_kind = kind
         self.editors.setCurrentWidget(self.boxes[kind])
         self.stack.setCurrentWidget(self.editor)
         self.editor_layout.activate()
-        self.editor_image = self.editor.grab()
+        self.editor_image = self._snapshot(self.editor)
         self._animate(True)
 
     def collapse(self) -> None:
@@ -73,13 +73,25 @@ class FilterInput(QtWidgets.QWidget):
         box.hidePopup()
         box.completer().popup().hide()
         self.owner.motion.stop(self, "filter-input")
-        self.editor_image = self.editor.grab()
+        self.editor_image = self._snapshot(self.editor)
         self._animate(False)
+
+    def _snapshot(self, widget: QtWidgets.QWidget) -> QtGui.QPixmap:
+        ratio = widget.devicePixelRatioF()
+        image = QtGui.QImage(round(widget.width() * ratio), round(widget.height() * ratio),
+                             QtGui.QImage.Format.Format_ARGB32_Premultiplied)
+        image.setDevicePixelRatio(ratio)
+        image.fill(QtCore.Qt.GlobalColor.transparent)
+        painter = QtGui.QPainter(image)
+        widget.render(painter, QtCore.QPoint(), QtGui.QRegion(), QtWidgets.QWidget.RenderFlag.DrawChildren)
+        painter.end()
+        return QtGui.QPixmap.fromImage(image)
 
     def _animate(self, opening: bool) -> None:
         start = self.progress if self._transitioning else (0.0 if opening else 1.0)
         self._opening = opening
         self._transitioning = True
+        self.stack.currentWidget().hide()
         self.cover.setGeometry(self.rect())
         self.cover.show()
         self.cover.raise_()
@@ -95,13 +107,16 @@ class FilterInput(QtWidgets.QWidget):
 
     def _settle(self) -> None:
         self._transitioning = False
-        self.cover.hide()
         if self._opening:
+            self.editor.show()
+            self.cover.hide()
             self._focus_editor()
         else:
             kind = self.active_kind
             self.active_kind = ""
             self.stack.setCurrentWidget(self.launcher)
+            self.launcher.show()
+            self.cover.hide()
             (self.search_button if kind == "search" else self.label_button).setFocus()
 
     def _focus_editor(self) -> None:
@@ -139,10 +154,8 @@ class FilterTransition(QtWidgets.QWidget):
 
     def paintEvent(self, event) -> None:
         control = self.control
-        palette = control.owner.theme.palette
         painter = QtGui.QPainter(self)
         painter.setRenderHint(QtGui.QPainter.RenderHint.Antialiasing)
-        painter.fillRect(self.rect(), QtGui.QColor(palette.bg))
         total = tokens.FILTER_BUTTON_FADE_MS + tokens.FILTER_REVEAL_MS + tokens.FILTER_TEXT_FADE_MS
         elapsed = control.progress * total
         if elapsed < tokens.FILTER_BUTTON_FADE_MS:
@@ -156,6 +169,7 @@ class FilterTransition(QtWidgets.QWidget):
             height = target.height()
             width = height + (target.width() - height) * expand
             bounds = QtCore.QRectF(target.left(), target.top(), width, height)
+            palette = control.owner.theme.palette
             painter.setPen(QtGui.QPen(QtGui.QColor(palette.field_border), tokens.BORDER_WIDTH))
             painter.setBrush(QtGui.QColor(palette.field))
             painter.drawRoundedRect(bounds, height / 2, height / 2)

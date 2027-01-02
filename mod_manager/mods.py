@@ -8,7 +8,7 @@ from .i18n import t
 import os
 from dataclasses import replace
 from pathlib import Path
-from typing import Dict, List, Tuple
+from typing import Callable, Dict, List, Tuple
 
 from .custom_mod_settings import (
     CUSTOM_INSTALL_KEY, CustomImport, copy_receipts, custom_imports, custom_record, is_link_to, load_install_records,
@@ -38,7 +38,7 @@ from .storage import (
     update_favorites,
 )
 from .collection_utils import filter_items_by_query, page_slice, paginate, sort_items
-from .progress import mod_activity, report
+from .progress import mod_activity, report, report_preset_progress
 from .storage_policy import profile_config
 
 def _name_without_prefix(name: str, link_prefix: str) -> str:
@@ -348,10 +348,12 @@ def apply_mods_batch(mods: List[ModItem], overwrite: bool = False) -> List[Tuple
 def apply_mods_batch_result(
     mods: List[ModItem], overwrite: bool = False, *, pending_only: bool = True,
     installation_records: dict | None = None, decisions: InstallDecisions | None = None,
+    should_cancel: Callable[[], bool] | None = None,
 ) -> OperationResult:
     with mod_activity("progress_installing", tuple(mod.name for mod in mods)) as results:
-        results.extend(install_mods(mods, overwrite, decisions))
-        return OperationResult(tuple(results))
+        installed = install_mods(mods, overwrite, decisions, should_cancel=should_cancel)
+        results.extend(installed.items)
+        return OperationResult(tuple(results), installed.cancelled)
 
 OVERWRITE_PREVIEW_COUNT = 10
 OVERWRITE_MESSAGE = t('count_file_s_already_exist_in_the_game_mods_folder_names')
@@ -477,6 +479,7 @@ def remove_favorites_from_mods(cfg: Dict, targets: List[str]) -> str:
 def change_mods(
     mods: List[ModItem], action: str = "toggle", overwrite: bool = False, *, pending_only: bool = True,
     decisions: InstallDecisions | None = None,
+    should_cancel: Callable[[], bool] | None = None,
 ) -> OperationResult:
     cfg = profile_config()
     records = load_install_records(cfg or {})
@@ -484,26 +487,41 @@ def change_mods(
         mods = [replace(mod, copy_install=is_copy_install(cfg))
                 if mod.custom_settings.mode == "automatic" else mod for mod in mods]
     pending = []
+    uninstalling = []
     results = []
+    cancelled = False
     report("progress_updating", total=len(mods))
     for mod in mods:
         uninstall = action != "install" and (mod.installed or action == "uninstall" and mod.partially_installed)
         if uninstall:
-            report("progress_uninstalling", mod.name, len(results), len(mods))
-            results.append(deactivate_mod_result(mod, installation_records=records))
+            uninstalling.append(mod)
         elif not mod.installed and action != "uninstall":
             pending.append(mod)
-    if pending:
+    for mod in uninstalling:
+        if should_cancel is not None and should_cancel():
+            cancelled = True
+            break
+        report("progress_uninstalling", mod.name, len(results), len(mods))
+        report_preset_progress("progress_uninstalling", mod.name, item_action="uninstall", item_state="started")
+        result = deactivate_mod_result(mod, installation_records=records)
+        results.append(result)
+        report_preset_progress("progress_uninstalling", mod.name, item_action="uninstall", item_state="finished",
+                               item_result=result)
+    if pending and not cancelled:
         report("progress_installing")
-        results.extend(apply_mods_batch_result(
-            pending, overwrite, pending_only=pending_only, installation_records=records, decisions=decisions,
-        ).items)
+        installed = apply_mods_batch_result(
+            pending, overwrite, pending_only=pending_only, installation_records=records,
+            decisions=decisions, should_cancel=should_cancel,
+        )
+        results.extend(installed.items)
+        cancelled = installed.cancelled
     for state in ("installed", "uninstalled"):
         names = [item.name for item in results if item.action == state and item.success]
         if names:
             mark_mods_managed(names, state)
-    report("progress_updating", completed=len(mods), total=len(mods))
-    return OperationResult(tuple(results))
+    if not cancelled:
+        report("progress_updating", completed=len(mods), total=len(mods))
+    return OperationResult(tuple(results), cancelled)
 
 
 def change_mods_page(

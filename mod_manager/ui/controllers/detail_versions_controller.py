@@ -16,15 +16,15 @@ class DetailVersionsController(QtCore.QObject):
         super().__init__(window)
         self.window = window
 
-    def refresh(self, mod) -> None:
+    def controls_for(self, mod) -> DetailVersionsWidget | None:
         records = list_versions(self.window.cfg, mod)
         if not records:
-            return
+            return None
         versions = tuple({"id": version.id, "number": version.number, "status": version.status,
                           "active": version.active} for version in records)
         selected_id = next((str(version["id"]) for version in versions if version["active"]),
                            str(versions[0]["id"]))
-        widget = DetailVersionsWidget(
+        return DetailVersionsWidget(
             versions,
             selected_id,
             lambda version_id: self._activate(mod, version_id),
@@ -32,7 +32,6 @@ class DetailVersionsController(QtCore.QObject):
             lambda version_id: self._trash(mod, version_id),
             lambda status: self._set_status(mod, selected_id, status),
         )
-        self.window.detail_scroll.add_widget(widget)
 
     def _run(self, label: str, mod, operation, completed=None) -> None:
         window = self.window

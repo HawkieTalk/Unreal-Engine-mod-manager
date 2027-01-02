@@ -115,7 +115,7 @@ class ActivityController(QtCore.QObject):
         self.sync()
 
     def update_progress(self, progress) -> None:
-        if self._closed:
+        if self._closed or (not progress.preset_name and not progress.mod_names):
             return
         if progress.preset_name:
             frames = self.window.presets_model.operation_frames

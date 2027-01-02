@@ -41,11 +41,12 @@ CUSTOM_ICONS = {
 FALLBACK_ICON = "SP_FileIcon"
 
 
-def standard_icon(name: str, style=None) -> QtGui.QIcon:
+def standard_icon(name: str, style=None, *, color=None) -> QtGui.QIcon:
     if name in CUSTOM_ICONS or name in tokens.GLYPH_PATHS:
-        app = QtWidgets.QApplication.instance()
-        palette = app.palette() if app is not None else QtGui.QPalette()
-        color = palette.color(QtGui.QPalette.ButtonText)
+        if color is None:
+            app = QtWidgets.QApplication.instance()
+            palette = app.palette() if app is not None else QtGui.QPalette()
+            color = palette.color(QtGui.QPalette.ButtonText)
         icon = QtGui.QIcon()
         for factor in tokens.ICON_SCALE_FACTORS:
             size = tokens.ICON_SIZE * factor

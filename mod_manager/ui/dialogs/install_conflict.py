@@ -7,6 +7,7 @@ from ...install_conflicts import InstallConflict
 from ..theme import tokens
 from ..widgets.buttons import text_button
 from ..widgets.dialog_actions import trailing_dialog_actions
+from ..widgets.section import muted_label
 from ..widgets.style_utils import apply_margins
 
 
@@ -70,8 +71,8 @@ def _file_info(title, path, object_type: str | None, size: int | None, mtime_ns:
         if mtime_ns is not None else unavailable
     )
     fields = QtWidgets.QFormLayout()
-    fields.addRow(title, _text(str(path)))
-    fields.addRow(t("install_conflict_type"), _text(type_text))
-    fields.addRow(t("install_conflict_size"), _text(size_text))
-    fields.addRow(t("install_conflict_modified"), _text(modified))
+    fields.addRow(muted_label(title), _text(str(path)))
+    fields.addRow(muted_label(t("install_conflict_type")), _text(type_text))
+    fields.addRow(muted_label(t("install_conflict_size")), _text(size_text))
+    fields.addRow(muted_label(t("install_conflict_modified")), _text(modified))
     return fields

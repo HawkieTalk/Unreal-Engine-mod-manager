@@ -2,8 +2,10 @@ from __future__ import annotations
 
 import unittest
 from copy import deepcopy
+from threading import Event
 from unittest.mock import patch
 
+from mod_manager.preset_plan import PresetPlan
 from mod_manager.settings_schema import BACKGROUND_TRANSPARENCY
 from tests.qt_support import dispose, qt_available
 from tests.window_fixture import WindowTestCase
@@ -96,6 +98,38 @@ class WindowTransparencyTests(WindowTestCase):
         self.assertEqual(self._sidebar_background().alpha(), 128)
         self.assertIsNone(self.window.menuWidget())
         self.assertFalse(self.window.windowFlags() & QtCore.Qt.FramelessWindowHint)
+
+    def test_preset_progress_reuses_the_saved_background_with_opaque_controls(self):
+        self._save(50)
+        progress = self.window.preset_progress
+        progress.start(PresetPlan((), (), ()), Event())
+        dialog = progress.dialog
+
+        def alpha_at(widget, point):
+            self.qt_app.processEvents()
+            pixmap = dialog.grab()
+            return pixmap.toImage().pixelColor(widget.mapTo(dialog, point) * pixmap.devicePixelRatio()).alpha()
+
+        corner = QtCore.QPoint(4, 4)
+        button = dialog.hide_button
+        viewport = dialog.scroll.viewport()
+        frame = dialog.winId()
+        for transparency, alpha in ((50, 128), (100, 1), (0, 255)):
+            with self.subTest(transparency=transparency):
+                self._save(transparency)
+                self.assertEqual(alpha_at(dialog, corner), alpha)
+                viewport_corner = viewport.rect().topRight() + QtCore.QPoint(-4, 4)
+                self.assertEqual(alpha_at(viewport, viewport_corner), alpha)
+                self.assertEqual(alpha_at(button, button.rect().center()), 255)
+                self.assertEqual(dialog.winId(), frame)
+                self.assertFalse(dialog.windowFlags() & QtCore.Qt.FramelessWindowHint)
+        progress.finish()
+        self.assertFalse(dialog.isVisible())
+        self._save(50)
+        progress.strip.click()
+        self.assertIs(progress.dialog, dialog)
+        self.assertEqual(alpha_at(dialog, corner), 128)
+        self.assertEqual(dialog.windowOpacity(), 1.0)
 
     def test_legacy_and_invalid_config_open_with_the_standard_frame(self):
         for stored in (None, -1, 101, "broken", True):

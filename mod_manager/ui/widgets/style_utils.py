@@ -32,6 +32,14 @@ def fixed_size_policy(widget: QtWidgets.QWidget) -> QtWidgets.QWidget:
     return widget
 
 
+def vertical_separator(parent: QtWidgets.QWidget | None = None) -> QtWidgets.QFrame:
+    separator = QtWidgets.QFrame(parent)
+    separator.setFrameShape(QtWidgets.QFrame.VLine)
+    separator.setFrameShadow(QtWidgets.QFrame.Plain)
+    separator.setFixedSize(tokens.BORDER_WIDTH, tokens.ICON_BUTTON_SIZE)
+    return separator
+
+
 def expanding_size_policy(widget: QtWidgets.QWidget) -> QtWidgets.QWidget:
     widget.setSizePolicy(QtWidgets.QSizePolicy.Expanding, QtWidgets.QSizePolicy.Fixed)
     return widget

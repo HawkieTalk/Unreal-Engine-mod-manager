@@ -2,12 +2,80 @@ from __future__ import annotations
 
 from collections.abc import Callable, Sequence
 
-from PySide6 import QtCore, QtWidgets
+from PySide6 import QtCore, QtGui, QtWidgets
 
 from ...i18n import t
-from ..theme import tokens
+from ..icons import standard_icon
+from ..theme import colors, tokens
 from .buttons import icon_button, text_button
-from .style_utils import apply_margins
+from .select import SelectBox
+from .style_utils import apply_margins, set_variant, vertical_separator
+
+
+_VERSION_STATUSES = (
+    ("", "version_status_clear", "exclude"),
+    ("working", "version_status_works", "compatibility_check"),
+    ("issues", "version_status_issues", "compatibility_warning"),
+    ("crashes", "version_status_crashes", "remove"),
+)
+
+
+class _VersionStatusDelegate(QtWidgets.QStyledItemDelegate):
+    def paint(self, painter, option, index) -> None:
+        inset = tokens.SPACE_SM
+        content = QtWidgets.QStyleOptionViewItem(option)
+        content.rect.adjust(inset, 0, -inset, 0)
+        super().paint(painter, content, index)
+
+    def sizeHint(self, option, index) -> QtCore.QSize:
+        size = super().sizeHint(option, index)
+        size.setWidth(size.width() + 2 * tokens.SPACE_SM)
+        return size
+
+
+class _VersionStatusBox(SelectBox):
+    def __init__(self, current_status: str, parent=None):
+        super().__init__(parent)
+        set_variant(self, "compatibilityStatus")
+        self.setAccessibleName(t("version_status"))
+        self.setFixedSize(tokens.ICON_BUTTON_SIZE, tokens.ICON_BUTTON_SIZE)
+        self.setIconSize(QtCore.QSize(tokens.ICON_SIZE, tokens.ICON_SIZE))
+        self.setItemDelegate(_VersionStatusDelegate(self.view()))
+        for value, label, _glyph in _VERSION_STATUSES:
+            self.addItem(t(label), value)
+        self.setCurrentIndex(max(0, self.findData(current_status)))
+        self.currentIndexChanged.connect(self._update_tooltip)
+        self._update_tooltip()
+        self._refresh_icons()
+
+    def _update_tooltip(self) -> None:
+        self.setToolTip(t("version_status_tooltip", status=self.currentText()))
+
+    def _refresh_icons(self) -> None:
+        background = self.palette().color(QtGui.QPalette.Base).name()
+        mode = "dark" if colors.is_dark_color(background) else "light"
+        palette = colors.DARK_BASE if mode == "dark" else colors.LIGHT_BASE
+        status_colors = colors.COMPATIBILITY_ICON_COLORS[mode]
+        for index, (value, _label, glyph) in enumerate(_VERSION_STATUSES):
+            color = status_colors.get(value, palette["muted"])
+            self.setItemIcon(index, standard_icon(glyph, color=color))
+
+    def changeEvent(self, event) -> None:
+        super().changeEvent(event)
+        if event.type() in (QtCore.QEvent.PaletteChange, QtCore.QEvent.StyleChange) and self.count():
+            self._refresh_icons()
+
+    def paintEvent(self, event) -> None:
+        option = QtWidgets.QStyleOptionComboBox()
+        self.initStyleOption(option)
+        option.subControls &= ~QtWidgets.QStyle.SC_ComboBoxArrow
+        painter = QtWidgets.QStylePainter(self)
+        painter.drawComplexControl(QtWidgets.QStyle.CC_ComboBox, option)
+        target = QtWidgets.QStyle.alignedRect(
+            option.direction, QtCore.Qt.AlignCenter, self.iconSize(), option.rect
+        )
+        mode = QtGui.QIcon.Normal if self.isEnabled() else QtGui.QIcon.Disabled
+        option.currentIcon.paint(painter, target, mode=mode)
 
 
 class DetailVersionsWidget(QtWidgets.QWidget):
@@ -22,53 +90,51 @@ class DetailVersionsWidget(QtWidgets.QWidget):
         parent=None,
     ):
         super().__init__(parent)
-        self.setSizePolicy(QtWidgets.QSizePolicy.Ignored, QtWidgets.QSizePolicy.Preferred)
-        layout = apply_margins(QtWidgets.QVBoxLayout(self), margins=None, spacing=tokens.SPACE_SM)
-        self.meta_row = QtWidgets.QWidget(self)
-        self.metadata = apply_margins(QtWidgets.QGridLayout(self.meta_row), spacing=tokens.SPACE_SM)
-        self.metadata.setColumnStretch(2, 1)
-        active_controls = apply_margins(QtWidgets.QHBoxLayout(), spacing=tokens.SPACE_SM)
-        self.metadata.addLayout(active_controls, 0, 0)
-        self._status_below = False
+        layout = apply_margins(QtWidgets.QHBoxLayout(self), spacing=tokens.SPACE_SM)
+        layout.addWidget(vertical_separator(self))
+        self._version_area = QtWidgets.QWidget(self)
+        version_layout = apply_margins(QtWidgets.QHBoxLayout(self._version_area))
+        layout.addWidget(self._version_area)
+        self._hover_version = False
         active = next((version for version in versions if version["active"]), versions[0])
+        number = "v" + str(active["number"])
         self.version_button = text_button(
-            "v" + str(active["number"]),
-            "v" + str(active["number"]),
-            parent=self.meta_row,
-            elide=True,
+            number, number, parent=self._version_area, elide=True,
         )
+        self.version_button.setProperty("versionEditOverlay", True)
         if len(versions) > 1:
             self.version_button.setIcon(self.style().standardIcon(QtWidgets.QStyle.SP_ArrowDown))
         self.version_button.setIconSize(QtCore.QSize(tokens.ICON_SIZE, tokens.ICON_SIZE))
-        self.version_button.setAccessibleName("v" + str(active["number"]))
+        self.version_button.setMinimumWidth(tokens.DETAIL_VERSION_MIN_WIDTH + tokens.ICON_BUTTON_SIZE)
         self.version_button.setEnabled(len(versions) > 1)
         self.version_button.setProperty("actionAvailable", len(versions) > 1)
-        active_controls.addWidget(self.version_button)
-        edit = icon_button("edit", t("version_number_help"), lambda: on_edit(str(active["id"])))
-        edit.setAccessibleName(t("version_number"))
-        active_controls.addWidget(edit)
+        version_layout.addWidget(self.version_button)
+        self.edit_button = icon_button(
+            "edit", t("version_number_help"), lambda: on_edit(str(active["id"])),
+            self._version_area, accessible_name=t("version_number"),
+        )
+        self._edit_opacity = QtWidgets.QGraphicsOpacityEffect(self.edit_button)
+        self.edit_button.setGraphicsEffect(self._edit_opacity)
+        self._update_edit_overlay()
         self.version_menu = self._build_version_menu(
             versions, selected_id, on_activate, on_edit, on_trash
         ) if len(versions) > 1 else None
         if self.version_menu is not None:
             self.version_button.clicked.connect(self._popup_version_menu)
-            self.version_button.installEventFilter(self)
             self.destroyed.connect(self.version_menu.close)
-        self.status = QtWidgets.QComboBox(self.meta_row)
-        self.status.setAccessibleName(t("version_status"))
-        self.status.setToolTip(t("version_status"))
-        self.status.addItem(t("version_status_clear"), "")
-        for value, label in (("working", "version_status_works"), ("issues", "version_status_issues"),
-                             ("crashes", "version_status_crashes")):
-            self.status.addItem(t(label), value)
-        self._size_status()
+        for control in (self._version_area, self.version_button, self.edit_button):
+            control.installEventFilter(self)
         current_status = next((version.get("status") for version in versions
                                if str(version["id"]) == selected_id), "")
-        index = self.status.findData(current_status or "")
-        self.status.setCurrentIndex(max(0, index))
+        self.status = _VersionStatusBox(current_status or "", self)
         self.status.currentIndexChanged.connect(lambda index: on_status(self.status.itemData(index)))
-        self.metadata.addWidget(self.status, 0, 1)
-        layout.addWidget(self.meta_row)
+        layout.addWidget(self.status)
+        layout.addStretch()
+
+    def _update_edit_overlay(self) -> None:
+        active = self._hover_version or self.version_button.hasFocus() or self.edit_button.hasFocus()
+        self._edit_opacity.setOpacity(float(active))
+        self.edit_button.setAttribute(QtCore.Qt.WA_TransparentForMouseEvents, not active)
 
     def _build_version_menu(self, versions, selected_id, on_activate, on_edit, on_trash):
         menu = QtWidgets.QMenu(self)
@@ -124,7 +190,16 @@ class DetailVersionsWidget(QtWidgets.QWidget):
         ))
 
     def eventFilter(self, watched, event) -> bool:
-        if watched is self.version_button and event.type() == QtCore.QEvent.EnabledChange:
+        kind = event.type()
+        if watched is self._version_area and kind in (QtCore.QEvent.Enter, QtCore.QEvent.Leave):
+            self._hover_version = kind == QtCore.QEvent.Enter
+            self._update_edit_overlay()
+        elif watched is self._version_area and kind == QtCore.QEvent.Resize:
+            self.edit_button.move(self._version_area.width() - self.edit_button.width(),
+                                  (self._version_area.height() - self.edit_button.height()) // 2)
+        elif kind in (QtCore.QEvent.FocusIn, QtCore.QEvent.FocusOut):
+            self._update_edit_overlay()
+        elif watched is self.version_button and kind == QtCore.QEvent.EnabledChange:
             if not self.version_button.isEnabled() and self.version_menu is not None:
                 self.version_menu.close()
         return super().eventFilter(watched, event)
@@ -133,37 +208,3 @@ class DetailVersionsWidget(QtWidgets.QWidget):
         if self.version_menu is not None:
             self.version_menu.close()
         super().hideEvent(event)
-
-    def changeEvent(self, event) -> None:
-        super().changeEvent(event)
-        if event.type() in (QtCore.QEvent.FontChange, QtCore.QEvent.StyleChange):
-            self._size_status()
-            self._layout_status()
-
-    def resizeEvent(self, event) -> None:
-        super().resizeEvent(event)
-        self._layout_status()
-
-    def _size_status(self) -> None:
-        metrics = self.status.fontMetrics()
-        widest_label = max((metrics.horizontalAdvance(self.status.itemText(index))
-                            for index in range(self.status.count())), default=0)
-        frame = tokens.COMBO_PAD_LEFT + tokens.COMBO_PAD_RIGHT + 2 * tokens.BORDER_WIDTH
-        self.status.setFixedWidth(max(tokens.FORM_SHORT_FIELD_WIDTH, widest_label + frame))
-
-    def _layout_status(self) -> None:
-        dropdown_width = (
-            self.version_button.iconSize().width() + tokens.SPACE_SM
-            if not self.version_button.icon().isNull() else 0
-        )
-        width = (tokens.DETAIL_VERSION_MIN_WIDTH + dropdown_width + tokens.ICON_BUTTON_SIZE
-                 + self.status.width() + 2 * tokens.SPACE_SM)
-        below = width > self.width()
-        if below == self._status_below:
-            return
-        self._status_below = below
-        self.metadata.removeWidget(self.status)
-        if below:
-            self.metadata.addWidget(self.status, 1, 0, 1, 3, QtCore.Qt.AlignLeft)
-        else:
-            self.metadata.addWidget(self.status, 0, 1)

@@ -216,18 +216,6 @@ class LabelsGuiTests(WindowTestCase):
                 self.assertFalse(self.window.keyboard.eventFilter(self.editor.name_edit, event))
             paste.assert_not_called()
 
-    def test_icon_editor_wraps_groups_only_when_available_width_requires_it(self):
-        self.open_label("Combat")
-        self.show_editor()
-        artwork = self.editor.artwork
-        layout = artwork.layout()
-        natural = layout.sizeHint().width()
-        layout.setGeometry(QtCore.QRect(0, 0, natural, 100))
-        self.assertEqual(layout.itemAt(0).geometry().top(), layout.itemAt(1).geometry().top())
-        narrow = max(layout.itemAt(0).sizeHint().width(), layout.itemAt(1).sizeHint().width())
-        layout.setGeometry(QtCore.QRect(0, 0, narrow, 200))
-        self.assertGreater(layout.itemAt(1).geometry().top(), layout.itemAt(0).geometry().bottom())
-
     def test_paste_without_a_selected_label_or_during_a_barrier_does_not_read_the_clipboard(self):
         from tests.gui_background import DeferredRunner
 
@@ -286,6 +274,11 @@ class LabelsGuiTests(WindowTestCase):
         self.window.activateWindow()
         self.qt_app.processEvents()
 
+    def set_detail_width(self, width):
+        splitter = self.editor.splitter
+        self.editor.splitter.setSizes([splitter.width() - splitter.handleWidth() - width, width])
+        self.qt_app.processEvents()
+
     def click_fragment_action(self, row, column):
         fragments = self.editor.terms_edit
         view = fragments.view
@@ -316,6 +309,43 @@ class LabelsGuiTests(WindowTestCase):
         self.assertEqual(fragments.new_edit.text(), "")
         self.assertEqual(fragments.model.rowCount(), 3)
         self.assertEqual(fragments.model.index(2, 1).data(), "pak")
+
+    def test_fragment_submit_button_and_enter_share_validation_and_deduplication(self):
+        self.open_label("Looks")
+        self.show_editor()
+        fragments = self.editor.terms_edit
+        field = fragments.new_edit
+        button = next(button for button in field.findChildren(QtWidgets.QToolButton)
+                      if button.defaultAction() is fragments.add_fragment)
+        self.assertFalse(button.isVisible())
+        field.setText("   ")
+        self.assertFalse(button.isVisible())
+        field.setText(" combat ")
+        self.assertTrue(button.isVisible())
+        self.assertEqual(button.toolTip(), "Add name fragment")
+        self.assertGreater(button.geometry().center().x(), field.rect().center().x())
+        fragments.start_edit(0)
+        row_editor = fragments.view.indexWidget(fragments.model.index(0, 1))
+        row_editor.setText("")
+        QtTest.QTest.mouseClick(button, QtCore.Qt.LeftButton)
+        self.assertIn("nonempty fragment", self.editor.status.text())
+        self.assertTrue(row_editor.hasFocus())
+        self.assertEqual(field.text(), " combat ")
+        self.assertEqual(fragments.model.rowCount(), 1)
+        fragments.cancel_edit()
+        QtTest.QTest.mouseClick(button, QtCore.Qt.LeftButton)
+        self.assertEqual(field.text(), "")
+        self.assertTrue(field.hasFocus())
+        self.assertFalse(button.isVisible())
+        self.assertEqual(fragments.model.index(1, 1).data(), "combat")
+        field.setText("COMBAT")
+        QtTest.QTest.keyClick(field, QtCore.Qt.Key_Return)
+        self.assertEqual(field.text(), "")
+        self.assertTrue(field.hasFocus())
+        self.assertFalse(button.isVisible())
+        self.assertEqual(fragments.model.rowCount(), 2)
+        self.controller.flush()
+        self.assertEqual(self.persisted.definitions["Looks"].terms, ["ui", "combat"])
 
     def test_fragment_row_edit_save_and_enter_return_to_new_input(self):
         self.open_label("Looks")
@@ -417,9 +447,13 @@ class LabelsGuiTests(WindowTestCase):
         self.controller.save()
         self.assertEqual(self.editor.mode_box.currentIndex(), 0)
         self.assertFalse(fragments.isHidden())
+        self.assertTrue(fragments.heading.isVisible())
+        self.assertTrue(self.editor.search_edit.isVisible())
         self.assertIn("nonempty fragment", self.editor.status.text())
         fragments.cancel_edit()
         self.assertTrue(fragments.isHidden())
+        self.assertFalse(fragments.heading.isVisible())
+        self.assertTrue(self.editor.search_edit.isVisible())
         self.controller.save()
         self.assertEqual(self.persisted.definitions["Looks"].mode, MANUAL)
         self.assertEqual(self.persisted.definitions["Looks"].terms, ["ui"])
@@ -431,13 +465,17 @@ class LabelsGuiTests(WindowTestCase):
         fragments.start_edit(0)
         field = fragments.view.indexWidget(fragments.model.index(0, 1))
         field.setText("   ")
+        fragments.new_edit.setText(" combat ")
         self.click_fragment_action(0, 2)
         self.assertIn("nonempty fragment", self.editor.status.text())
         self.assertEqual(fragments.draft.editing, 0)
         self.controller._rebuild("Combat")
+        self.assertFalse(fragments.add_fragment.isVisible())
         self.controller.flush()
         self.assertIn("nonempty fragment", self.editor.status.text())
         self.controller._rebuild("Looks")
+        self.assertEqual(fragments.new_edit.text(), " combat ")
+        self.assertTrue(fragments.add_fragment.isVisible())
         field = fragments.view.indexWidget(fragments.model.index(0, 1))
         self.assertEqual(field.text(), "   ")
         QtTest.QTest.mouseClick(field, QtCore.Qt.LeftButton)
@@ -698,44 +736,47 @@ class LabelsGuiTests(WindowTestCase):
         self.controller.flush()
         self.assertEqual(self.persisted.definitions["Looks"].terms, [long_text * 3, long_text * 2])
 
-    def test_label_fields_reflow_without_shrinking_inputs_below_twenty_characters(self):
+    def test_label_fields_wrap_in_order_at_their_natural_widths(self):
         self.open_label("Looks")
         self.window.resize(tokens.DEFAULT_WIDTH * 2, tokens.DEFAULT_HEIGHT)
         self.show_editor()
         fields = self.editor.fields
-        positions = [cell.mapTo(fields, QtCore.QPoint()) for cell in fields.cells]
-        self.assertEqual(positions[0].y(), positions[1].y())
-        self.window.resize(tokens.MIN_WIDTH, tokens.MIN_HEIGHT)
-        self.editor.splitter.setSizes([tokens.LABEL_LIST_DEFAULT_WIDTH, tokens.LABEL_LIST_DEFAULT_WIDTH])
-        self.qt_app.processEvents()
-        positions = [cell.mapTo(fields, QtCore.QPoint()) for cell in fields.cells]
-        self.assertGreater(positions[1].y(), positions[0].y())
+        layout = fields.layout()
+        groups = [layout.itemAt(index).widget() for index in range(layout.count())]
+        captions = [group.layout().itemAt(0).widget() for group in groups]
+        self.assertEqual([caption.text() for caption in captions], ["Label name", "Mode", "Label icon", "Label appearance"])
+        self.assertEqual(len({group.geometry().center().y() for group in groups}), 1)
+        self.assertEqual([group.x() for group in groups], sorted(group.x() for group in groups))
+        chrome = self.editor.details.width() - fields.width()
+        first_three = sum(group.sizeHint().width() for group in groups[:3]) + 3 * layout.spacing()
+        self.set_detail_width(first_three + chrome)
+        self.assertEqual(len({group.geometry().center().y() for group in groups[:3]}), 1)
+        self.assertGreater(groups[3].y(), groups[2].geometry().bottom())
         for font_size in (10, 20):
             with self.subTest(font_size=font_size):
                 font = fields.font()
                 font.setPointSize(font_size)
                 fields.setFont(font)
-                self.qt_app.processEvents()
-                for cell, (_spec, control) in zip(fields.cells, fields.fields):
-                    self.assertGreaterEqual(control.width(), control.minimumWidth())
-                    self.assertGreaterEqual(control.width(), control.fontMetrics().horizontalAdvance("0" * 20))
-                    label = cell.findChild(QtWidgets.QLabel)
-                    self.assertGreaterEqual(label.width(), label.fontMetrics().horizontalAdvance(label.text()))
-                    self.assertTrue(cell.rect().contains(control.geometry()))
-                    self.assertTrue(fields.rect().contains(cell.geometry()))
+                self.set_detail_width(tokens.DETAIL_PANEL_MIN_WIDTH + chrome)
+                name = self.editor.name_edit
+                self.assertGreaterEqual(name.width(), name.fontMetrics().horizontalAdvance("0" * tokens.LABEL_FIELD_MIN_CHARS))
+                for group, caption in zip(groups, captions):
+                    self.assertGreaterEqual(caption.width(), caption.fontMetrics().horizontalAdvance(caption.text()))
+                    self.assertEqual(group.width(), group.sizeHint().width())
+                    self.assertTrue(group.rect().contains(caption.geometry()))
+                    self.assertTrue(fields.rect().contains(group.geometry()))
 
     def test_fragment_header_is_compact_and_matches_fill_remaining_height(self):
         self.open_label("Looks")
         self.window.resize(tokens.DEFAULT_WIDTH, tokens.DEFAULT_HEIGHT)
         self.show_editor()
         fragments = self.editor.terms_edit
-        heading = fragments.heading.mapTo(fragments, QtCore.QPoint())
-        field = fragments.new_edit.mapTo(fragments, QtCore.QPoint())
+        header = self.editor.fragment_header
+        heading = fragments.heading.mapTo(header, QtCore.QPoint())
+        field = fragments.new_edit.mapTo(header, QtCore.QPoint())
         self.assertGreater(field.x(), heading.x() + fragments.heading.width())
         self.assertEqual(field.y() + fragments.new_edit.height() // 2, heading.y() + fragments.heading.height() // 2)
-        header_bottom = max(widget.mapTo(fragments, widget.rect().bottomLeft()).y()
-                            for widget in (fragments.heading, fragments.mode_control, fragments.new_edit))
-        self.assertLessEqual(fragments.view.y() - header_bottom, tokens.SPACE_SM + 1)
+        self.assertLessEqual(fragments.y() - header.geometry().bottom(), tokens.SPACE_SM + 1)
         original_height = self.editor.matches_view.height()
         self.set_fragments(*[f"fragment_{number}" for number in range(30)])
         self.qt_app.processEvents()
@@ -746,6 +787,41 @@ class LabelsGuiTests(WindowTestCase):
         frame = self.editor.details.frame
         bottom = self.editor.matches_view.mapTo(frame, self.editor.matches_view.rect().bottomLeft()).y()
         self.assertLessEqual(frame.height() - bottom, tokens.DETAIL_MARGIN + 1)
+
+    def test_fragment_search_wraps_above_full_width_chips_and_remains_available_for_manual_labels(self):
+        self.open_label("Looks")
+        self.window.resize(tokens.DEFAULT_WIDTH * 2, tokens.DEFAULT_HEIGHT)
+        self.show_editor()
+        header = self.editor.fragment_header
+        fragments = self.editor.terms_edit
+        search = self.editor.search_edit
+        wide_width = self.editor.details.width()
+        wide_height = header.height()
+        self.assertTrue(header.separator.isVisible())
+        self.assertLess(header.terms.geometry().right(), header.separator.x())
+        self.assertLess(header.separator.geometry().right(), search.x())
+        self.assertEqual(fragments.view.width(), header.width())
+        search.setText("UI")
+        self.assertEqual(self.editor.matches_proxy.rowCount(), 1)
+        self.assertEqual(self.editor.matches_proxy.index(0, 0).data(), "ui.pak")
+        self.set_detail_width(tokens.DETAIL_PANEL_MIN_WIDTH)
+        self.assertFalse(header.separator.isVisible())
+        self.assertGreater(search.y(), header.terms.geometry().bottom())
+        self.assertEqual(search.width(), header.width())
+        self.assertEqual(fragments.view.width(), header.width())
+        self.assertLess(header.geometry().bottom(), fragments.y())
+        self.set_detail_width(wide_width)
+        self.assertTrue(header.separator.isVisible())
+        self.assertEqual(header.height(), wide_height)
+        self.open_label("Combat")
+        self.qt_app.processEvents()
+        self.assertTrue(search.isVisible())
+        self.assertFalse(header.separator.isVisible())
+        self.assertFalse(fragments.heading.isVisible())
+        self.assertEqual(search.width(), header.width())
+        self.assertEqual(search.text(), "UI")
+        self.assertEqual(self.editor.manual_proxy.rowCount(), 1)
+        self.assertEqual(self.editor.manual_proxy.index(0, 0).data(), "ui.pak")
 
     def test_compact_label_list_shows_only_icon_and_restores_names(self):
         self.open_label("Looks")

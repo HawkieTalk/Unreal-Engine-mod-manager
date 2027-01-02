@@ -42,6 +42,7 @@ def build_stylesheet(palette: Palette) -> str:
         QPushButton[variant="link"] {{ background: transparent; border-color: transparent; text-align: left; padding-left: 0; }}
         QPushButton[variant="link"]:hover {{ background: {palette.button_hover}; }}
         QPushButton[variant="link"]:focus {{ border-color: {palette.accent}; }}
+        QPushButton[versionEditOverlay="true"] {{ text-align: left; padding-right: {button_h + tokens.ICON_BUTTON_SIZE}px; }}
         QLineEdit, QPlainTextEdit, QTextEdit, QAbstractSpinBox {{
             background: {palette.field}; color: {palette.field_fg}; border: {tokens.BORDER_WIDTH}px solid {palette.field_border};
             border-radius: {tokens.RADIUS_SM}px; padding: {field_v}px {field_h}px;
@@ -56,6 +57,7 @@ def build_stylesheet(palette: Palette) -> str:
         }}
         QComboBox:hover {{ background: {palette.combo_hover}; }}
         QComboBox:focus {{ border-color: {palette.accent}; }}
+        QComboBox[variant="compatibilityStatus"] {{ border-radius: {tokens.RADIUS_MD}px; padding: 0; }}
         QComboBox::drop-down {{ border: none; width: {tokens.COMBO_ARROW_WIDTH}px; }}
         QComboBox::down-arrow {{ image: none; }}
         QComboBox QAbstractItemView {{
@@ -89,6 +91,8 @@ def build_stylesheet(palette: Palette) -> str:
         QScrollBar::handle:hover {{ background: {palette.muted}; }}
         QScrollBar::add-line, QScrollBar::sub-line {{ width: 0; height: 0; }}
         QScrollBar::add-page, QScrollBar::sub-page {{ background: transparent; }}
+        QProgressBar {{ background: {palette.field_border}; border: none; border-radius: {tokens.RADIUS_SM}px; }}
+        QProgressBar::chunk {{ background: {palette.accent}; border-radius: {tokens.RADIUS_SM}px; }}
         QStatusBar {{ background: {palette.bg}; color: {palette.muted}; border-top: {tokens.BORDER_WIDTH}px solid {palette.border}; }}
         QStatusBar::item {{ border: none; }}
         QWidget[windowBackground="true"] {{ background: transparent; }}

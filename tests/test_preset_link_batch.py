@@ -9,8 +9,11 @@ from unittest.mock import patch
 from mod_manager import install_transaction, windows_link_batch
 from mod_manager.mods import apply_mods_batch_result, discover_mods
 from mod_manager.platform_utils import is_junction
+from mod_manager.preset_plan import execute_preset_plan, plan_presets
 from mod_manager.presets import apply_preset_result, deactivate_preset_result, save_preset
+from mod_manager.progress import reporting
 from mod_manager.storage import load_config
+from mod_manager.storage_policy import storage_policy
 from tests.cli_support import CliEnvironment
 
 
@@ -46,6 +49,37 @@ def prepare_link_batch_fixture(environment: CliEnvironment, count: int = 120):
 
 
 class PresetLinkBatchTests(CliEnvironment, unittest.TestCase):
+    @unittest.skipUnless(os.name == "nt", "the batch link runner requires Windows cmd.exe")
+    def test_cancel_during_batch_staging_cleans_unpublished_links(self):
+        expected = prepare_link_batch_fixture(self, count=4)
+        self.assertTrue(save_preset("Batch links", expected)[0])
+        cfg = load_config()
+        original_batch = install_transaction.mklink_batch
+        staged = []
+        events = []
+
+        def stage_and_cancel(requests):
+            outcomes = original_batch(requests)
+            self.assertTrue(all(success for success, _message in outcomes))
+            staged.extend(destination for _source, destination, _is_dir in requests)
+            self.assertTrue(all(path.exists() for path in staged))
+            return outcomes
+
+        with (
+            storage_policy(config=cfg),
+            reporting(events.append),
+            patch.object(install_transaction, "mklink_batch", side_effect=stage_and_cancel),
+        ):
+            result = execute_preset_plan(plan_presets(cfg, ["Batch links"]), should_cancel=lambda: bool(staged))
+
+        self.assertTrue(staged)
+        self.assertEqual([event.total for event in events if event.stage == "preset_install_batch"], [4])
+        self.assertTrue(result.cancelled)
+        self.assertEqual(result.items, ())
+        self.assertEqual(list(self.game.iterdir()), [])
+        self.assertTrue(all(not path.exists() for path in staged))
+        self.assertTrue(all(source.exists() for source, _is_dir, _destinations in expected.values()))
+
     @unittest.skipUnless(os.name == "nt", "the batch link runner requires Windows cmd.exe")
     def test_large_link_install_batches_real_links_and_deactivation_preserves_sources(self):
         expected = prepare_link_batch_fixture(self)

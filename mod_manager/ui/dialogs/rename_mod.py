@@ -9,6 +9,7 @@ from ...renames import validate_name
 from ..theme import tokens
 from ..widgets.buttons import text_button
 from ..widgets.dialog_actions import trailing_dialog_actions
+from ..widgets.section import muted_label
 from ..widgets.style_utils import apply_margins, set_variant
 
 
@@ -34,7 +35,7 @@ class RenameModDialog(QtWidgets.QDialog):
         if self.suffix:
             row.addWidget(QtWidgets.QLabel(self.suffix, self))
         layout = apply_margins(QtWidgets.QVBoxLayout(self), margins=tokens.PAGE_MARGIN, spacing=tokens.SPACE_LG)
-        label = QtWidgets.QLabel(t("rename_new_name"), self)
+        label = muted_label(t("rename_new_name"), self)
         label.setBuddy(self.name_edit)
         layout.addWidget(label)
         layout.addLayout(row)

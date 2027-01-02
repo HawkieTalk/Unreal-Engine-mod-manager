@@ -17,6 +17,33 @@ class FilterTransitionTests(WindowTestCase):
         self.qt_app.processEvents()
         self.window.motion.finish_all()
 
+    def test_first_reveal_frame_uses_scaled_transparent_snapshots(self):
+        control = self.window.filter_input
+        self.qt_app.processEvents()
+        before = control.grab().toImage()
+        points = (QtCore.QPoint(0, 0), QtCore.QPoint(control.width() - 1, 0),
+                  QtCore.QPoint(0, control.height() - 1),
+                  QtCore.QPoint(control.width() - 1, control.height() - 1),
+                  control.search_button.geometry().center())
+        for kind in ("search", "label"):
+            with self.subTest(kind=kind):
+                launcher_image = control._snapshot(control.launcher).toImage()
+                ratio = control.launcher.devicePixelRatioF()
+                self.assertEqual(launcher_image.size(), QtCore.QSize(round(control.launcher.width() * ratio),
+                                                                     round(control.launcher.height() * ratio)))
+                self.assertEqual(launcher_image.pixelColor(0, 0).alpha(), 0)
+                control.open(kind)
+                self.assertTrue(control.cover.isVisible())
+                self.qt_app.processEvents()
+                first_frame = control.grab().toImage()
+                for point in points:
+                    self.assertEqual(before.pixelColor(point), first_frame.pixelColor(point))
+                self.assertEqual(control.editor_image.toImage().pixelColor(0, 0).alpha(), 0)
+                self.assertFalse(control.editor.isVisible())
+                control.collapse()
+                self.window.motion.finish_all()
+                self.qt_app.processEvents()
+
     def test_buttons_open_one_shared_editor_with_intermediate_frames_and_stable_geometry(self):
         control = self.window.filter_input
         self.assertTrue(control.search_button.isVisible())

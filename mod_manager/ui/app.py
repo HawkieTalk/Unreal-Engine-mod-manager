@@ -3,6 +3,7 @@ from __future__ import annotations
 from datetime import datetime
 from copy import deepcopy
 from pathlib import Path
+from threading import Event
 from typing import Callable, List
 
 from PySide6 import QtCore, QtGui, QtWidgets
@@ -22,11 +23,12 @@ from ..i18n import t
 from ..library_state import folder_issues
 from ..library_filters import LibraryFilters
 from .controllers.keyboard_controller import KeyboardController
-from .widgets.buttons import text_button
 from .controllers.activity_controller import ActivityController
+from .controllers.preset_progress_controller import PresetProgressController
 from ..labels import AUTOMATIC, ResolvedLabels, label_names
-from ..link_recovery import preset_install_names
-from ..preset_plan import plan_presets, execute_preset_plan, validate_preset_plan
+from ..link_recovery import PROFILE_KEYS, preset_install_names
+from ..preset_plan import plan_presets, execute_preset_plan
+from ..progress import report
 from ..mods import (
     add_favorites_to_mods,
     add_label_to_mods,
@@ -198,8 +200,9 @@ class ModManagerGui(QtWidgets.QMainWindow):
 
         self._build()
         self.detail_carousel.attach(self.detail_scroll)
-        self._apply_background_transparency()
         self.activity = ActivityController(self)
+        self.preset_progress = PresetProgressController(self)
+        self._apply_background_transparency()
         self.activity.changed.connect(self._operation_state_changed)
         self.image_prefetch = ImagePrefetchController(self)
         self.runner.actionFinished.connect(self.library.ensure_refresh)
@@ -217,15 +220,10 @@ class ModManagerGui(QtWidgets.QMainWindow):
     def _apply_background_transparency(self) -> None:
         applied = self._window_background.apply(background_transparency(self.cfg))
         self.settings.set_transparency_available(applied)
+        self.preset_progress.set_background_transparency(self._window_background.transparency)
 
     def paintEvent(self, event) -> None:
-        transparency = self._window_background.transparency
-        if transparency:
-            color = QtGui.QColor(self.theme.palette.bg)
-            color.setAlpha(colors.window_background_alpha(transparency))
-            with QtGui.QPainter(self) as painter:
-                painter.setCompositionMode(QtGui.QPainter.CompositionMode_Source)
-                painter.fillRect(event.rect(), color)
+        self._window_background.paint(event, QtGui.QColor(self.theme.palette.bg))
         super().paintEvent(event)
 
     def _setup_com_drop_targets(self) -> None:
@@ -263,6 +261,7 @@ class ModManagerGui(QtWidgets.QMainWindow):
             event.ignore()
             return
         self.keyboard.shutdown()
+        self.preset_progress.shutdown()
         self.activity.shutdown()
         self.image_prefetch.shutdown()
         self.detail_carousel.shutdown()
@@ -1149,15 +1148,15 @@ class ModManagerGui(QtWidgets.QMainWindow):
             if value:
                 return str(value)
         created = self.library.snapshot.created.get(mod.name, 0) if self.library.snapshot else 0
-        return datetime.fromtimestamp(created).strftime("%Y-%m-%d %H:%M:%S") if created else "-"
+        return datetime.fromtimestamp(created).strftime("%Y-%m-%d %H:%M:%S") if created else ""
 
-    def _dates_fit_on_one_row(self, last_managed: str, created: str, available_width: int | None = None) -> bool:
-        return self.detail_scroll.dates_fit_on_one_row(last_managed, created, available_width)
-
-    def _detail_dates_row(self, mod: ModItem) -> None:
-        last_managed = self.current_mod_records.get(mod.name, {}).get("last_managed") or "-"
-        created = self._format_mod_created_date(mod)
-        self.detail_scroll.add_fields([(t('last_managed'), last_managed), (t('created'), created)])
+    def _detail_dates(self, mod: ModItem) -> list[tuple[str, str]]:
+        return [
+            (t(key), value) for key, value in (
+                ("last_managed", self.current_mod_records.get(mod.name, {}).get("last_managed")),
+                ("created", self._format_mod_created_date(mod)),
+            ) if value and value != "-"
+        ]
 
     def _detail_path_row(self, label: str, path: Path) -> None:
         self.detail_scroll.add_path_row(label, path, lambda target: select_in_explorer(target))
@@ -1192,27 +1191,24 @@ class ModManagerGui(QtWidgets.QMainWindow):
     def _detail_favorite_button(self, mod: ModItem) -> QtWidgets.QPushButton:
         favorite = mod.name in self.current_mod_favorites
         text = t('remove_from_favorites') if favorite else t('add_to_favorites')
-        button = text_button(
-            t('favorite'),
+        button = icon_button(
+            "favorite_filled" if favorite else "favorite",
             text,
             lambda name=mod.name: self._toggle_favorite_name(name),
-            icon_name="favorite_filled" if favorite else "favorite",
-            accessible_name=text,
+            checkable=True,
         )
-        button.setCheckable(True)
         button.setChecked(favorite)
         return button
 
     def _detail_state_button(self, mod: ModItem) -> QtWidgets.QPushButton:
         action = "uninstall" if mod.installed else "install"
         index = self.current_mods_shown.index(mod) + 1 if mod in self.current_mods_shown else 1
-        button = text_button(
-            _sys_str(action),
-            t('value0_this_mod', value0=f'{action.capitalize()}'),
+        return icon_button(
+            action,
+            t('value0_this_mod', value0=_sys_str(action)),
             lambda i=index: self._toggle_selected_indexes([i], action),
-            icon_name=action,
+            accessible_name=_sys_str(action),
         )
-        return button
 
     def _toggle_label_filter(self, label: str) -> None:
         if not label or label == "-" or self.busy:
@@ -1345,16 +1341,16 @@ class ModManagerGui(QtWidgets.QMainWindow):
             return
         self.detail_scroll.add_heading(
             mod.display_name, self.details_button.click, self._rename_selected_mod, self._open_mod_settings,
+            versions=self.detail_versions.controls_for(mod),
         )
         status = "installed_mods" if mod.installed else "not_installed_mods"
         if mod.partially_installed:
             status = "mod_partially_installed"
         self.detail_scroll.add_mod_actions(
             t(status), self._detail_favorite_button(mod), self._detail_state_button(mod), self._delete_selected_mods,
+            self._detail_dates(mod),
         )
         self._detail_label_row()
-        self.detail_versions.refresh(mod)
-        self._detail_dates_row(mod)
         if mod.files:
             self._detail_row(t('grouped_files'), ", ".join(f.src.name for f in mod.files))
         self._detail_path_row(t('source'), mod.src)
@@ -1771,17 +1767,30 @@ class ModManagerGui(QtWidgets.QMainWindow):
         decisions = self._choose_install_conflicts(installing)
         if decisions is None:
             return
+        stop = Event()
 
         def prepare():
-            validate_preset_plan(plan, self.cfg)
+            self.preset_progress.start(plan, stop)
+            if tuple(self.cfg.get(key) for key in PROFILE_KEYS) != plan.profile:
+                message = t("preset_changed")
+                self.preset_progress.finish(error=message)
+                self._set_status(message)
+                return False
             return True
 
         def work():
-            return "", execute_preset_plan(plan, decisions=decisions)
+            try:
+                return "", execute_preset_plan(plan, decisions=decisions, should_cancel=stop.is_set)
+            finally:
+                report("preset_progress_refreshing")
 
         def done(result):
-            message, _operation = result
-            self._set_status(message or _operation.summary())
+            message, operation = result
+            self.preset_progress.finish(operation, refresh_error=self.library.error)
+            status = message or operation.summary()
+            if operation.cancelled:
+                status = t("preset_progress_cancelled_summary", summary=status)
+            self._set_status(status)
             self.refresh_mods()
             self.refresh_presets()
 
@@ -1793,6 +1802,7 @@ class ModManagerGui(QtWidgets.QMainWindow):
             mod_names=affected,
             reserved_presets=tuple(names),
             prepare=prepare,
+            on_failure=lambda error: self.preset_progress.finish(error=error, refresh_error=self.library.error),
         )
 
     @QtCore.Slot(QtCore.QModelIndex)
@@ -2065,7 +2075,14 @@ def _app_icon() -> QtGui.QIcon | None:
     return QtGui.QIcon(str(icon_path))
 
 
-def start() -> int:
+def start(instance=None) -> int:
+    if instance is None:
+        from . import run_gui
+
+        return run_gui()
+
+    from .single_instance import WindowActivation
+
     app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
     icon = _app_icon()
     if icon is not None:
@@ -2073,6 +2090,18 @@ def start() -> int:
     window = ModManagerGui()
     if icon is not None:
         window.setWindowIcon(icon)
-    window.show()
-    window.trash.cleanup()
-    return app.exec()
+    activate = WindowActivation(window)
+    try:
+        try:
+            server = instance.listen(activate)
+        except OSError:
+            window.close()
+            raise
+        try:
+            window.show()
+            window.trash.cleanup()
+            return app.exec()
+        finally:
+            server.close()
+    finally:
+        window.removeEventFilter(activate)

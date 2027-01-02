@@ -3,9 +3,10 @@ from __future__ import annotations
 import ctypes
 from ctypes import wintypes
 
-from PySide6 import QtCore, QtWidgets
+from PySide6 import QtCore, QtGui, QtWidgets
 from shiboken6 import isValid
 
+from ..theme.colors import window_background_alpha
 from .style_utils import PANEL, VARIANT_PROPERTY, repolish
 
 
@@ -58,9 +59,10 @@ def _set_windows_client_alpha(hwnd: int, enabled: bool) -> bool:
 
 
 class WindowBackground:
-    def __init__(self, window: QtWidgets.QMainWindow) -> None:
+    def __init__(self, window: QtWidgets.QWidget, *, transparent_children: tuple[QtWidgets.QWidget, ...] = ()) -> None:
         self.window = window
         self.transparency = 0
+        self._transparent_children = transparent_children
         self._platform = QtWidgets.QApplication.platformName()
         self._auto_fill: dict[QtWidgets.QWidget, bool] = {}
         if self._platform in _ALPHA_PLATFORMS:
@@ -85,17 +87,37 @@ class WindowBackground:
         self.window.update()
         return True
 
+    def paint(self, event: QtGui.QPaintEvent, color: QtGui.QColor) -> None:
+        if self.transparency:
+            color.setAlpha(window_background_alpha(self.transparency))
+            with QtGui.QPainter(self.window) as painter:
+                painter.setCompositionMode(QtGui.QPainter.CompositionMode_Source)
+                painter.fillRect(event.rect(), color)
+
     def _set_composition(self, enabled: bool) -> bool:
         if self._platform == "windows":
             return _set_windows_client_alpha(int(self.window.winId()), enabled)
         return self._platform in _ALPHA_PLATFORMS
 
     def _expose_background(self) -> None:
-        workspace = self.window.centralWidget()
-        surfaces = [self.window, workspace, self.window.statusBar()]
-        viewport_surfaces = []
+        surfaces = [self.window]
+        viewport_surfaces = list(self._transparent_children)
+        if isinstance(self.window, QtWidgets.QMainWindow):
+            self._collect_workspace_surfaces(self.window, surfaces, viewport_surfaces)
+        self._auto_fill = {widget: widget.autoFillBackground() for widget in (*surfaces, *viewport_surfaces)}
+        for surface in surfaces:
+            surface.setProperty(_BACKGROUND_PROPERTY, True)
+            repolish(surface)
+        for widget in self._auto_fill:
+            widget.setAutoFillBackground(False)
+
+    @staticmethod
+    def _collect_workspace_surfaces(window: QtWidgets.QMainWindow, surfaces: list[QtWidgets.QWidget],
+                                    viewport_surfaces: list[QtWidgets.QWidget]) -> None:
+        workspace = window.centralWidget()
+        surfaces.extend((workspace, window.statusBar()))
         for widget in workspace.findChildren(QtWidgets.QWidget):
-            if widget.window() is not self.window:
+            if widget.window() is not window:
                 continue
             if widget.property(VARIANT_PROPERTY) in {"sidebar", PANEL}:
                 surfaces.append(widget)
@@ -104,13 +126,6 @@ class WindowBackground:
                 viewport_surfaces.append(widget.viewport())
             if isinstance(widget, QtWidgets.QScrollArea) and widget.widget() is not None:
                 viewport_surfaces.extend((widget.widget(), widget.viewport()))
-
-        self._auto_fill = {widget: widget.autoFillBackground() for widget in (*surfaces, *viewport_surfaces)}
-        for surface in surfaces:
-            surface.setProperty(_BACKGROUND_PROPERTY, True)
-            repolish(surface)
-        for widget in self._auto_fill:
-            widget.setAutoFillBackground(False)
 
     def _restore_surfaces(self) -> None:
         for widget, auto_fill in self._auto_fill.items():
@@ -122,3 +137,7 @@ class WindowBackground:
             widget.setAutoFillBackground(auto_fill)
             widget.update()
         self._auto_fill.clear()
+
+
+def has_transparent_background(window: QtWidgets.QWidget) -> bool:
+    return bool(window.property(_BACKGROUND_PROPERTY))
