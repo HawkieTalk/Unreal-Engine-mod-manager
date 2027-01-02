@@ -90,6 +90,8 @@ def build_stylesheet(palette: Palette) -> str:
         QScrollBar::handle:hover {{ background: {palette.muted}; }}
         QScrollBar::add-line, QScrollBar::sub-line {{ width: 0; height: 0; }}
         QScrollBar::add-page, QScrollBar::sub-page {{ background: transparent; }}
+        QProgressBar {{ background: {palette.field_border}; border: none; border-radius: {tokens.RADIUS_SM}px; }}
+        QProgressBar::chunk {{ background: {palette.accent}; border-radius: {tokens.RADIUS_SM}px; }}
         QStatusBar {{ background: {palette.bg}; color: {palette.muted}; border-top: {tokens.BORDER_WIDTH}px solid {palette.border}; }}
         QStatusBar::item {{ border: none; }}
         QWidget[windowBackground="true"] {{ background: transparent; }}

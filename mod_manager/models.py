@@ -75,6 +75,7 @@ class OperationItem:
 @dataclass(frozen=True)
 class OperationResult:
     items: tuple[OperationItem, ...] = ()
+    cancelled: bool = False
 
     @property
     def errors(self) -> int:

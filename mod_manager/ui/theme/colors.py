@@ -13,6 +13,7 @@ COMPATIBILITY_ICON_COLORS = {
     "light": {"working": "#16733a", "issues": "#865303", "crashes": "#b72222"},
     "dark": {"working": "#63dd84", "issues": "#ffca70", "crashes": "#ff8b8b"},
 }
+STATE_PARTIAL = {mode: values["issues"] for mode, values in COMPATIBILITY_ICON_COLORS.items()}
 LABEL_CHIP_SHADE = "#000000"
 PANEL_COVER_BACKGROUND = "#000000"
 PANEL_COVER_ALPHA = 168

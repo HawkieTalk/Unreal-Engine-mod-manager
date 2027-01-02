@@ -6,7 +6,7 @@ import shutil
 import sys
 import tempfile
 from collections import defaultdict
-from collections.abc import Iterator, Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 from threading import RLock
@@ -27,7 +27,8 @@ from .links import (
     supports_batch_link_path,
 )
 from .log import logger
-from .models import ModFile, ModItem, OperationFailure, OperationItem
+from .models import ModFile, ModItem, OperationFailure, OperationItem, OperationResult
+from .progress import report_preset_progress
 from .platform_utils import is_windows
 from .storage import load_mod_records, save_mod_records
 from .storage_policy import profile_config, storage_policy
@@ -528,6 +529,7 @@ def _stage_batch(
         requests.extend((item.file.src.absolute(), stage, item.file.is_dir)
                         for item, stage in zip(install.files, install.stages, strict=True))
     if requests:
+        report_preset_progress("preset_install_batch", total=len(batch))
         try:
             outcomes = mklink_batch(requests)
             if len(outcomes) != len(requests):
@@ -543,19 +545,36 @@ def _stage_batch(
 
 def install_mods(
     mods: Sequence[ModItem], overwrite: bool, decisions: InstallDecisions | None,
-) -> Iterator[OperationItem]:
+    *, should_cancel: Callable[[], bool] | None = None,
+) -> OperationResult:
+    results = []
+    cancelled = False
+
+    def process(mod: ModItem, prepared_install: _StagedInstall | None = None) -> None:
+        report_preset_progress("progress_installing", mod.name, item_action="install", item_state="started")
+        result = (install_mod(mod, overwrite, decisions) if prepared_install is None
+                  else _run(mod, True, overwrite, decisions, prepared_install))
+        results.append(result)
+        report_preset_progress("progress_installing", mod.name, item_action="install", item_state="finished",
+                               item_result=result)
+
     if len(mods) < 2 or not is_windows():
         for mod in mods:
-            yield install_mod(mod, overwrite, decisions)
-        return
+            if should_cancel is not None and should_cancel():
+                cancelled = True
+                break
+            process(mod)
+        return OperationResult(tuple(results), cancelled)
     with deployment_lock:
         prepared: dict[int, _StagedInstall] = {}
         try:
             _stage_batch(mods, overwrite, decisions, prepared)
             for index, mod in enumerate(mods):
-                result = _run(mod, True, overwrite, decisions, prepared.get(index))
+                if should_cancel is not None and should_cancel():
+                    cancelled = True
+                    break
+                process(mod, prepared.get(index))
                 prepared.pop(index, None)
-                yield result
         finally:
             for install in prepared.values():
                 transaction = install.transaction
@@ -565,6 +584,7 @@ def install_mods(
                     transaction.discard_workspace()
                 except OSError as error:
                     logger.warning("Could not remove deployment workspace: %s", error)
+    return OperationResult(tuple(results), cancelled)
 
 
 def uninstall_mod(mod: ModItem) -> OperationItem:

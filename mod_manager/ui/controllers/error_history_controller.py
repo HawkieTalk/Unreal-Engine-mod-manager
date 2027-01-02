@@ -68,6 +68,7 @@ class ErrorHistoryController(QtCore.QObject):
         mod_names: tuple[str, ...] = (),
         prepare: Callable | None = None,
         reserved_presets: tuple[str, ...] | None = None,
+        on_failure: Callable[[str], None] | None = None,
     ) -> None:
         if self.window.context.busy or (self.recovering and recover_links
                                        and (not mod_names or self._recovering_names.intersection(mod_names))):
@@ -83,26 +84,32 @@ class ErrorHistoryController(QtCore.QObject):
                 logger.exception(t('mod_operation_failed_s'), label)
                 return None, str(error)
 
+        def failed(error: str):
+            if not recover_links:
+                self.recovering = False
+            result = OperationResult((OperationItem(label, "failed", False, error),))
+            self.model.append_result(result, profile_name)
+            self.window._set_status(t("operation_failed", label=label, error=error))
+            if on_failure is not None:
+                on_failure(error)
+            self.window.refresh_all()
+
         def completed(outcome):
             value, error = outcome
             if error is not None:
-                if not recover_links:
-                    self.recovering = False
-                result = OperationResult((OperationItem(label, "failed", False, error),))
-                self.model.append_result(result, profile_name)
-                self.window._set_status(t("operation_failed", label=label, error=error))
-                self.window.refresh_all()
+                failed(error)
                 return
             result = value[1] if isinstance(value, tuple) else value
             recorded = retry_outcomes(previous_result, result) if previous_result is not None else result
             self.model.append_result(recorded, profile_name)
             done(value)
-            if recover_links and needs_copy_recovery(result):
+            if recover_links and not result.cancelled and needs_copy_recovery(result):
                 self._recover(result, original, value, done, preset_names)
 
+        error_options = {"on_error": lambda error: failed(str(error))} if on_failure is not None else {}
         self.window._run_action(label, work, completed, mod_names=mod_names,
                                 preset_names=preset_names if reserved_presets is None else reserved_presets, prepare=prepare,
-                                front=previous_result is not None)
+                                front=previous_result is not None, **error_options)
 
     def _recover(
         self, result: OperationResult, original: dict, value, done: Callable,

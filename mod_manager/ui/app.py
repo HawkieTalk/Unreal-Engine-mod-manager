@@ -3,6 +3,7 @@ from __future__ import annotations
 from datetime import datetime
 from copy import deepcopy
 from pathlib import Path
+from threading import Event
 from typing import Callable, List
 
 from PySide6 import QtCore, QtGui, QtWidgets
@@ -23,9 +24,11 @@ from ..library_state import folder_issues
 from ..library_filters import LibraryFilters
 from .controllers.keyboard_controller import KeyboardController
 from .controllers.activity_controller import ActivityController
+from .controllers.preset_progress_controller import PresetProgressController
 from ..labels import AUTOMATIC, ResolvedLabels, label_names
-from ..link_recovery import preset_install_names
-from ..preset_plan import plan_presets, execute_preset_plan, validate_preset_plan
+from ..link_recovery import PROFILE_KEYS, preset_install_names
+from ..preset_plan import plan_presets, execute_preset_plan
+from ..progress import report
 from ..mods import (
     add_favorites_to_mods,
     add_label_to_mods,
@@ -199,6 +202,7 @@ class ModManagerGui(QtWidgets.QMainWindow):
         self.detail_carousel.attach(self.detail_scroll)
         self._apply_background_transparency()
         self.activity = ActivityController(self)
+        self.preset_progress = PresetProgressController(self)
         self.activity.changed.connect(self._operation_state_changed)
         self.image_prefetch = ImagePrefetchController(self)
         self.runner.actionFinished.connect(self.library.ensure_refresh)
@@ -262,6 +266,7 @@ class ModManagerGui(QtWidgets.QMainWindow):
             event.ignore()
             return
         self.keyboard.shutdown()
+        self.preset_progress.shutdown()
         self.activity.shutdown()
         self.image_prefetch.shutdown()
         self.detail_carousel.shutdown()
@@ -1767,17 +1772,30 @@ class ModManagerGui(QtWidgets.QMainWindow):
         decisions = self._choose_install_conflicts(installing)
         if decisions is None:
             return
+        stop = Event()
 
         def prepare():
-            validate_preset_plan(plan, self.cfg)
+            self.preset_progress.start(plan, stop)
+            if tuple(self.cfg.get(key) for key in PROFILE_KEYS) != plan.profile:
+                message = t("preset_changed")
+                self.preset_progress.finish(error=message)
+                self._set_status(message)
+                return False
             return True
 
         def work():
-            return "", execute_preset_plan(plan, decisions=decisions)
+            try:
+                return "", execute_preset_plan(plan, decisions=decisions, should_cancel=stop.is_set)
+            finally:
+                report("preset_progress_refreshing")
 
         def done(result):
-            message, _operation = result
-            self._set_status(message or _operation.summary())
+            message, operation = result
+            self.preset_progress.finish(operation, refresh_error=self.library.error)
+            status = message or operation.summary()
+            if operation.cancelled:
+                status = t("preset_progress_cancelled_summary", summary=status)
+            self._set_status(status)
             self.refresh_mods()
             self.refresh_presets()
 
@@ -1789,6 +1807,7 @@ class ModManagerGui(QtWidgets.QMainWindow):
             mod_names=affected,
             reserved_presets=tuple(names),
             prepare=prepare,
+            on_failure=lambda error: self.preset_progress.finish(error=error, refresh_error=self.library.error),
         )
 
     @QtCore.Slot(QtCore.QModelIndex)

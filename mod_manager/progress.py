@@ -20,19 +20,30 @@ class Progress:
     preset_name: str = ""
     preset_state: str = ""
     preset_success: bool | None = None
+    item_action: str = ""
+    item_state: str = ""
+    item_result: OperationItem | None = None
 
 
 _reporter: ContextVar[Callable[[Progress], None] | None] = ContextVar("operation_reporter", default=None)
+_preset_active: ContextVar[bool] = ContextVar("preset_progress_active", default=False)
 
 
 def report(stage: str, name: str = "", completed: int = 0, total: int = 0, *,
            mod_names: tuple[str, ...] = (), mod_state: str = "",
            mod_results: tuple[OperationItem, ...] = (), preset_name: str = "",
-           preset_state: str = "", preset_success: bool | None = None) -> None:
+           preset_state: str = "", preset_success: bool | None = None,
+           item_action: str = "", item_state: str = "",
+           item_result: OperationItem | None = None) -> None:
     callback = _reporter.get()
     if callback is not None:
         callback(Progress(stage, name, completed, total, mod_names, mod_state, mod_results,
-                          preset_name, preset_state, preset_success))
+                          preset_name, preset_state, preset_success, item_action, item_state, item_result))
+
+
+def report_preset_progress(stage: str, name: str = "", **details) -> None:
+    if _preset_active.get():
+        report(stage, name, **details)
 
 
 @contextmanager
@@ -46,14 +57,16 @@ def mod_activity(stage: str, names: tuple[str, ...]) -> Iterator[list[OperationI
 
 
 @contextmanager
-def preset_activity(name: str) -> Iterator[list[OperationItem]]:
+def preset_activity(name: str, cancelled: Callable[[], bool] | None = None) -> Iterator[list[OperationItem]]:
     report("toggling_presets", preset_name=name, preset_state="started")
     results: list[OperationItem] = []
     success = False
+    token = _preset_active.set(True)
     try:
         yield results
-        success = all(item.success for item in results)
+        success = all(item.success for item in results) and not (cancelled is not None and cancelled())
     finally:
+        _preset_active.reset(token)
         report("toggling_presets", preset_name=name, preset_state="finished", preset_success=success)
 
 
