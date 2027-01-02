@@ -51,7 +51,6 @@ QUICK_TOOLS_HEADER_STRETCH = 1
 DETAIL_LABEL_MIN_WIDTH = 110
 DETAIL_PANEL_MIN_WIDTH = 280
 DETAIL_VERSION_MIN_WIDTH = 48
-DETAIL_DATES_SPACING = 28
 DETAIL_IMAGE_INSET = 2
 DETAIL_THUMBNAIL_WIDTH = 76
 DETAIL_THUMBNAIL_HEIGHT = 56
@@ -167,6 +166,11 @@ ICON_SCALE_FACTORS = (1, 2, 3)
 LABEL_GLYPH = (((9, 2), (2, 2), (2, 9), (7, 14), (14, 7), (9, 2)), ((5, 5), (6, 5)))
 GLYPH_PATHS = {
     "exclude": (((4, 9), (14, 9)),),
+    "compatibility_check": (((3, 9), (7, 13), (15, 5)),),
+    "compatibility_warning": (
+        ((9, 2), (17, 15), (1, 15), (9, 2)),
+        ((9, 7), (9, 10)),
+    ),
     "add": (((4, 9), (14, 9)), ((9, 4), (9, 14))),
     "remove": (((4, 4), (14, 14)), ((14, 4), (4, 14))),
     "clear": (((4, 4), (14, 14)), ((14, 4), (4, 14))),
@@ -195,7 +199,7 @@ GLYPH_PATHS = {
     "search": (((11, 11), (16, 16)),),
     "reset": (((3, 7), (5, 4), (10, 3), (14, 6), (15, 10), (12, 14), (7, 15), (4, 12)), ((3, 2), (3, 7), (8, 7))),
 }
-GLYPH_CIRCLES = {"search": (3, 3, 10, 10)}
+GLYPH_CIRCLES = {"search": (3, 3, 10, 10), "compatibility_warning": (8.75, 12, 0.5, 0.5)}
 SETTINGS_GLYPH_CENTER = 9
 SETTINGS_GLYPH_INNER_RADIUS = 3
 SETTINGS_GLYPH_RING_RADIUS = 6

@@ -4,6 +4,7 @@ from PySide6 import QtCore, QtWidgets
 
 from ...settings_schema import LABEL_NAME_FIELD, LABEL_MODE_FIELD
 from ..theme import tokens
+from .section import muted_label
 from .style_utils import apply_margins
 
 
@@ -31,7 +32,7 @@ class LabelFields(QtWidgets.QWidget):
         for spec, widget in self.fields:
             cell = QtWidgets.QWidget(self)
             row = apply_margins(QtWidgets.QHBoxLayout(cell), margins=None, spacing=tokens.SPACE_SM)
-            label = QtWidgets.QLabel(spec.label)
+            label = muted_label(spec.label)
             label.setToolTip(spec.tooltip)
             label.setSizePolicy(QtWidgets.QSizePolicy.Fixed, QtWidgets.QSizePolicy.Fixed)
             widget.setToolTip(spec.tooltip)

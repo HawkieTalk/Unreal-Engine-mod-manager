@@ -12,7 +12,8 @@ from .style_utils import LINK, apply_margins, clear_layout, fixed_size_policy, s
 from .buttons import icon_button, text_button
 from .detail_preview_image import DetailImageLabel, DetailPreviewImage
 from .detail_thumbnail_gallery import DetailThumbnailGallery
-from .flow_layout import FlowLayout
+from .flow_layout import FlowLayout, WrappingWidget
+from .section import muted_label
 
 
 class DetailGalleryPreview(QtWidgets.QWidget):
@@ -43,8 +44,7 @@ class DetailGalleryPreview(QtWidgets.QWidget):
 
 
 def detail_name_label(text: str, parent=None) -> QtWidgets.QLabel:
-    label = QtWidgets.QLabel(text, parent)
-    set_variant(label, "muted")
+    label = muted_label(text, parent)
     label.setMinimumWidth(tokens.DETAIL_LABEL_MIN_WIDTH)
     label.setSizePolicy(QtWidgets.QSizePolicy.Fixed, QtWidgets.QSizePolicy.Preferred)
     return label
@@ -225,18 +225,23 @@ class DetailPanel(QtWidgets.QScrollArea):
 
     def add_mod_actions(
         self, status: str, favorite: QtWidgets.QPushButton, install: QtWidgets.QPushButton, delete: Callable,
+        fields: list[tuple[str, str]],
     ) -> None:
-        self.add_flow_row([QtWidgets.QLabel(status), favorite, install, delete_mods_button(delete)])
+        status_label = QtWidgets.QLabel(status)
+        status_label.setWordWrap(True)
+        self.add_flow_row([
+            status_label, favorite, install, delete_mods_button(delete),
+            *(self._inline_field(title, value) for title, value in fields),
+        ])
 
     def add_path_row(self, label: str, path: Path, on_click: Callable) -> None:
         self.add_row(detail_name_label(label), path_button(path, on_click), stretch_last=True)
 
     def add_flow_row(self, widgets: list[QtWidgets.QWidget]) -> QtWidgets.QWidget:
-        host = QtWidgets.QWidget()
+        host = WrappingWidget()
         layout = FlowLayout(host, constrain_items=True)
         layout.setSpacing(tokens.SPACE_SM)
         for widget in widgets:
-            widget.setMinimumWidth(0)
             layout.addWidget(widget)
         host.setSizePolicy(QtWidgets.QSizePolicy.Ignored, QtWidgets.QSizePolicy.Preferred)
         return self.add_widget(host)
@@ -250,18 +255,21 @@ class DetailPanel(QtWidgets.QScrollArea):
         self.add_flow_row([detail_name_label(t('labels')), *buttons])
 
     def add_fields(self, fields: list[tuple[str, str]]) -> None:
-        widgets = []
-        for title, value in fields:
-            host = QtWidgets.QWidget()
-            row = apply_margins(QtWidgets.QHBoxLayout(host), margins=None, spacing=tokens.SPACE_SM)
-            label = detail_name_label(title)
-            label.setMinimumWidth(0)
-            text = QtWidgets.QLabel(value)
-            text.setWordWrap(True)
-            row.addWidget(label)
-            row.addWidget(text, 1)
-            widgets.append(host)
-        self.add_flow_row(widgets)
+        if fields:
+            self.add_flow_row([self._inline_field(title, value) for title, value in fields])
+
+    @staticmethod
+    def _inline_field(title: str, value: str) -> QtWidgets.QWidget:
+        host = QtWidgets.QWidget()
+        row = FlowLayout(host, constrain_items=True)
+        row.setSpacing(tokens.SPACE_SM)
+        label = muted_label(title)
+        label.setWordWrap(True)
+        text = QtWidgets.QLabel(value)
+        text.setWordWrap(True)
+        row.addWidget(label)
+        row.addWidget(text)
+        return host
 
     def add_row(self, *widgets, stretch_last: bool = False, trailing_stretch: bool = False):
         row = apply_margins(QtWidgets.QHBoxLayout(), margins=None)
@@ -317,15 +325,3 @@ class DetailPanel(QtWidgets.QScrollArea):
                 widget.rescale(self.image_target_size(widget.image))
             elif isinstance(widget, DetailImageLabel):
                 widget.update_scaled_pixmap(self.image_target_size(widget))
-
-    def dates_fit_on_one_row(self, first: str, second: str, available_width: int | None = None) -> bool:
-        if available_width is None:
-            available_width = self.available_width()
-        metrics = self.frame.fontMetrics()
-        needed = (
-            tokens.DETAIL_LABEL_MIN_WIDTH * 2
-            + metrics.horizontalAdvance(first)
-            + metrics.horizontalAdvance(second)
-            + tokens.DETAIL_DATES_SPACING
-        )
-        return available_width >= needed

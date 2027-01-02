@@ -5,9 +5,11 @@ from dataclasses import replace
 from PySide6 import QtCore, QtGui, QtWidgets
 
 from ...i18n import t
+from ...import_target_ranking import incoming_words, literal_match, search_words, shared_word_count, target_words
 from ...version_switch import preview_version_update
 from ...versions import DEFAULT_VERSION, next_version, normalize_version
 from ..theme import tokens
+from .section import muted_label
 from .style_utils import apply_margins
 
 
@@ -20,6 +22,38 @@ IMPORT_ACTION_HELP = {
     "keep": "import_version_keep_help",
     "replace": "import_version_replace_help",
 }
+TARGET_FIELDS_ROLE = QtCore.Qt.UserRole + 1
+TARGET_WORDS_ROLE = QtCore.Qt.UserRole + 2
+TARGET_ORDER_ROLE = QtCore.Qt.UserRole + 3
+
+
+class ImportTargetProxyModel(QtCore.QSortFilterProxyModel):
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self._literal_matches = {}
+        self._scores = {}
+        self._search_active = False
+
+    def set_rankings(self, literal_matches, scores, search_active):
+        self._literal_matches = literal_matches
+        self._scores = scores
+        self._search_active = search_active
+        self.invalidate()
+        self.sort(0, QtCore.Qt.AscendingOrder)
+
+    def filterAcceptsRow(self, source_row, source_parent):
+        return not self._search_active or bool(self._literal_matches.get(source_row) or self._scores.get(source_row))
+
+    def lessThan(self, left, right):
+        left_key = (
+            -int(bool(self._literal_matches.get(left.row()))), -int(self._scores.get(left.row(), 0)),
+            left.data(TARGET_ORDER_ROLE),
+        )
+        right_key = (
+            -int(bool(self._literal_matches.get(right.row()))), -int(self._scores.get(right.row(), 0)),
+            right.data(TARGET_ORDER_ROLE),
+        )
+        return left_key < right_key
 
 
 class ImportVersionOptions(QtWidgets.QWidget):
@@ -63,22 +97,34 @@ class ImportVersionOptions(QtWidgets.QWidget):
                 label = f"{label} ({mod.name})"
             paths = "\n".join(str(member.src) for member in mod.install_files)
             item = QtGui.QStandardItem(f"{label} — {mod.src}")
-            item.setData(f"{label}\n{paths}", QtCore.Qt.UserRole)
+            fields = (
+                label, mod.name, str(mod.src),
+                *(field for member in mod.install_files for field in (member.src.name, str(member.src))),
+            )
+            member_names = tuple(member.src.name for member in mod.install_files)
+            item.setData(fields, TARGET_FIELDS_ROLE)
+            item.setData(target_words(mod.display_name, mod.name, member_names, is_directory=mod.is_dir), TARGET_WORDS_ROLE)
+            item.setData((mod.display_name.casefold(), str(mod.src).casefold()), TARGET_ORDER_ROLE)
             item.setToolTip(paths)
             self.target_model.appendRow(item)
-        self.proxy = QtCore.QSortFilterProxyModel(self)
+        self.proxy = ImportTargetProxyModel(self)
         self.proxy.setSourceModel(self.target_model)
-        self.proxy.setFilterRole(QtCore.Qt.UserRole)
-        self.proxy.setFilterCaseSensitivity(QtCore.Qt.CaseInsensitive)
+        self.proxy.setDynamicSortFilter(True)
         self.target_view.setModel(self.proxy)
 
         layout = apply_margins(QtWidgets.QVBoxLayout(self), spacing=tokens.SPACE_MD)
         form = QtWidgets.QFormLayout()
         form.setSpacing(tokens.SPACE_MD)
-        form.addRow(t("import_version_incoming"), self.incoming)
-        form.addRow(t("import_version_action"), self.action)
+        incoming_label = muted_label(t("import_version_incoming"), self)
+        incoming_label.setBuddy(self.incoming)
+        action_label = muted_label(t("import_version_action"), self)
+        action_label.setBuddy(self.action)
+        number_label = muted_label(t("import_version_number"), self)
+        number_label.setBuddy(self.number)
+        form.addRow(incoming_label, self.incoming)
+        form.addRow(action_label, self.action)
         form.addRow(self.action_help)
-        form.addRow(t("import_version_number"), self.number)
+        form.addRow(number_label, self.number)
         layout.addLayout(form)
         layout.addWidget(self.target_panel, 1)
         self.search.textChanged.connect(self._filter_targets)
@@ -100,6 +146,7 @@ class ImportVersionOptions(QtWidgets.QWidget):
         plan = self.plans[self.incoming.currentIndex()]
         with QtCore.QSignalBlocker(self.action):
             self.action.setCurrentIndex(self.action.findData(plan.version_mode))
+        self._rank_targets(plan)
         self._show_plan(plan)
 
     def _show_plan(self, plan) -> None:
@@ -112,6 +159,27 @@ class ImportVersionOptions(QtWidgets.QWidget):
         self.selection.setText(t("import_version_target_selection", name=plan.target.display_name) if plan.target else "")
         self._select_current_target()
 
+    def _rank_targets(self, plan) -> None:
+        query = self.search.text()
+        trimmed_query = query.strip()
+        incoming = incoming_words(plan.name, is_directory=plan.is_directory)
+        active_words = search_words(query) if trimmed_query else incoming
+        signature = (plan.name, plan.is_directory, plan.files, plan.directories, trimmed_query.casefold())
+        if signature == getattr(self, "_ranking_signature", None):
+            return
+        self._ranking_signature = signature
+        literal_matches = {}
+        scores = {}
+        for row in range(self.target_model.rowCount()):
+            item = self.target_model.item(row)
+            fields = item.data(TARGET_FIELDS_ROLE)
+            literal_matches[row] = literal_match(trimmed_query, fields)
+            scores[row] = shared_word_count(active_words, item.data(TARGET_WORDS_ROLE))
+        with QtCore.QSignalBlocker(self.target_view.selectionModel()):
+            self.proxy.setDynamicSortFilter(False)
+            self.proxy.set_rankings(literal_matches, scores, bool(trimmed_query))
+            self.proxy.setDynamicSortFilter(True)
+
     def _select_current_target(self) -> None:
         plan = self.plans[self.incoming.currentIndex()]
         row = self.target_indexes.get(plan.target.src) if plan.target else None
@@ -121,8 +189,7 @@ class ImportVersionOptions(QtWidgets.QWidget):
             selector.setCurrentIndex(index, QtCore.QItemSelectionModel.ClearAndSelect)
 
     def _filter_targets(self, text: str) -> None:
-        with QtCore.QSignalBlocker(self.target_view.selectionModel()):
-            self.proxy.setFilterFixedString(text)
+        self._rank_targets(self.plans[self.incoming.currentIndex()])
         self._select_current_target()
 
     def _change_action(self, *_args) -> None:

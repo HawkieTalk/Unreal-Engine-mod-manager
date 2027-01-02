@@ -5,6 +5,7 @@ from PySide6 import QtCore, QtWidgets
 from ...i18n import t
 from ..label_artwork import label_icon
 from ..theme import tokens
+from ..widgets.section import muted_label
 from ..widgets.select import select_box
 from ..widgets.style_utils import apply_margins
 
@@ -30,7 +31,7 @@ class LabelChoiceDialog(QtWidgets.QDialog):
         self.buttons.rejected.connect(self.reject)
         self.choice.editTextChanged.connect(self._validate)
         layout = apply_margins(QtWidgets.QVBoxLayout(self), spacing=tokens.SPACE_LG)
-        layout.addWidget(QtWidgets.QLabel(t("label")))
+        layout.addWidget(muted_label(t("label"), self))
         layout.addWidget(self.choice)
         layout.addWidget(self.buttons)
         self._validate()

@@ -9,6 +9,7 @@ from ...mod_file_selection import selectable_mod_files
 from ...settings_schema import MOD_SETTINGS_FILES_FIELD
 from ..theme import tokens
 from .buttons import text_button
+from .section import muted_label
 from .segmented_control import SegmentedControl
 from .style_utils import apply_margins
 
@@ -62,7 +63,7 @@ class ModFileSelection(QtWidgets.QWidget):
         actions.addStretch()
 
         layout = apply_margins(QtWidgets.QVBoxLayout(self), margins=None, spacing=tokens.SPACE_SM)
-        self.label = QtWidgets.QLabel(MOD_SETTINGS_FILES_FIELD.label, self)
+        self.label = muted_label(MOD_SETTINGS_FILES_FIELD.label, self)
         layout.addWidget(self.label)
         layout.addWidget(self.mode_control)
         layout.addWidget(self.tree, 1)

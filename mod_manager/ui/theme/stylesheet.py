@@ -56,6 +56,7 @@ def build_stylesheet(palette: Palette) -> str:
         }}
         QComboBox:hover {{ background: {palette.combo_hover}; }}
         QComboBox:focus {{ border-color: {palette.accent}; }}
+        QComboBox[variant="compatibilityStatus"] {{ border-radius: {tokens.RADIUS_MD}px; padding: 0; }}
         QComboBox::drop-down {{ border: none; width: {tokens.COMBO_ARROW_WIDTH}px; }}
         QComboBox::down-arrow {{ image: none; }}
         QComboBox QAbstractItemView {{

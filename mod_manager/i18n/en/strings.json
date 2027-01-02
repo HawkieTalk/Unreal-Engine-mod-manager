@@ -1,4 +1,6 @@
 {
+  "gui_startup_error": "Mod Manager could not start",
+  "gui_startup_error_message": "Mod Manager could not open a window. {reason}",
   "background_transparency": "Background transparency",
   "background_transparency_help": "Set how much of the desktop shows through the main window. 0% is opaque and 100% is transparent. Changes apply when you save.",
   "background_transparency_unavailable": "Background transparency is unavailable in this desktop session. The background stays opaque.",
@@ -655,6 +657,7 @@
   "mod_versions": "Versions",
   "version_history": "Saved versions",
   "version_status": "Status",
+  "version_status_tooltip": "Status: {status}",
   "version_number": "Version number",
   "version_number_help": "Edit this version number",
   "version_activate": "Make this version active",

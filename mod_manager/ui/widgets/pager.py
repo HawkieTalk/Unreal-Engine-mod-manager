@@ -8,6 +8,7 @@ from ...i18n import t
 from PySide6 import QtCore, QtGui, QtWidgets
 
 from ..theme import tokens
+from .section import muted_label
 from .style_utils import apply_margins
 
 if TYPE_CHECKING:
@@ -28,7 +29,7 @@ class PageControl(QtWidgets.QWidget):
         self._page = 1
         self._pages = 1
         layout = apply_margins(QtWidgets.QHBoxLayout(self), margins=None, spacing=tokens.SPACE_SM)
-        layout.addWidget(QtWidgets.QLabel(t('page'), self))
+        layout.addWidget(muted_label(t('page'), self))
         self.input = QtWidgets.QLineEdit("1", self)
         self.input.setAlignment(QtCore.Qt.AlignCenter)
         self.input.setFixedWidth(tokens.PAGE_INPUT_WIDTH)

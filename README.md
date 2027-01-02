@@ -58,6 +58,8 @@ python mod-manager.py
 python mod-manager.py gui
 ```
 
+Opening the GUI again in the same desktop session brings the existing window forward. The command-line interface can run alongside it.
+
 > **Windows note:** Directory junctions do not require elevation. For file symlinks, Administrator rights may be needed if the account lacks the *Create symbolic links* privilege — this can be avoided by enabling [Developer Mode](https://learn.microsoft.com/en-us/windows/apps/get-started/enable-your-device-for-development).
 
 > **File system support:** exFAT and FAT32 destinations cannot store symbolic links or junctions. Use **Games → Edit → Install method → copy**, or a destination with link support such as NTFS. Administrator rights and Developer Mode do not add link support to exFAT or FAT32.
@@ -116,8 +118,8 @@ python build-gui-exe.py --pyz
 - Install / uninstall mods via symlinks — no file duplication
 - Per game profile install method: links, or physical file copies for games that reject linked files
 - The app recognizes versions in mod names during import and in **Details**, including `v161`, `1.1.1`, `v1.6.1`, and `1-6-1`. New mods without a recognized version default to `1.0.0`. You can override the version during import or in **Details**.
-- In the import options, **Import as new mod** creates a separate library entry. Search for an existing mod to **Keep previous version** or **Replace previous version**. Both activate the incoming version. Keep saves the outgoing version in **Details**, and Replace sends the outgoing version to **Trash**.
-- In **Details**, click the current version to open the dropdown and select a version to activate it. Open **Saved versions** in the dropdown to edit or move inactive versions to Trash. When a mod has one version, the version button is disabled and its edit and **Status** controls remain available. **Status** applies to the active version in the current game profile. Restoring a version adds it back without activating it.
+- In the import options, **Import as new mod** creates a separate library entry. For **Keep previous version** or **Replace previous version**, the picker puts mods with more words in common with the incoming name first. Type to search by name, filename, or path. Results that contain the full query appear first, regardless of case. Both update options activate the incoming version. Keep saves the outgoing version in **Details**, and Replace sends it to **Trash**.
+- In **Details**, click the current version to open the dropdown and select a version to activate it. Open **Saved versions** in the dropdown to edit or move inactive versions to Trash. For a mod with one version, use the edit button and the compatibility icon beside it. The icon shows whether the active version works, has issues, crashes, or has no status in the current game profile. Click it to change or clear the status. Restoring a version adds it back without activating it.
 - The conflict dialog compares the incoming and existing paths, sizes, and modification dates. Choose Replace for an eligible path, Skip to leave that path alone, or Cancel to stop before writing. You can retry a partially installed mod after resolving the skipped paths.
 - A failed multi-file install rolls back files it created during that attempt while preserving files that were already installed. The noninteractive CLI `--overwrite` flag replaces only compatible unmanaged files.
 - Group several file types into one mod, for example `.pak` + `.utoc` + `.ucas` sharing a name; the detail panel lists every file of the group
@@ -163,6 +165,7 @@ python build-gui-exe.py --pyz
 - **Search** and **Label** buttons reveal one shared filter input. Press Enter, Tab to complete a suggestion, or choose a suggestion to add a filter chip. Close the input with its cross or Escape; applied chips and unfinished text are retained. Dropdowns and suggestions fit within the screen. Pagination and installation actions stay at the bottom of Library.
 - Preset reviews show each operation above a status/name/extension table, without preset names, using one shared scrollbar. Archive destination trees remain fully expanded.
 - The **Details** button shows or hides the selected mod's information beside both list and tile views. Visibility and panel width are remembered between launches.
+- In the selected mod’s **Details**, use the star icon to toggle Favorite and the install or uninstall icon to change its installation state. Last managed and Created appear when their dates are available.
 - Right-click a mod in the list or tile view for an icon menu with install/uninstall, favorites, labels, preview image, Explorer locations, and details actions. Right-clicking a selected mod targets the whole selection; right-clicking another mod targets only that mod. Opening or dismissing the menu preserves selection. **Show details** is always available, including when the details panel is hidden. Close the panel with its close button or the **Details** header button.
 - Settings keep unsaved edits while you move between pages. **Save** applies them; **Reset changes** restores the saved values. Closing the application discards unsaved edits.
 - **Settings → Interface animations** enables smooth hover transitions, Material-style waves from the click point within button borders, and transitions for navigation, details, progress and application dialogs. Click waves adapt to the button background in both themes. Save applies the choice immediately; disabling it settles running transitions.

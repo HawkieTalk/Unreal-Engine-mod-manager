@@ -8,6 +8,7 @@ from ..label_artwork import label_icon
 from ..theme import tokens
 from .buttons import icon_button
 from .flow_layout import FlowLayout, WrappingWidget
+from .section import muted_label
 from .select import select_box
 from .style_utils import apply_margins
 
@@ -23,7 +24,7 @@ class LabelIconEditor(WrappingWidget):
         layout.setSpacing(tokens.SPACE_SM)
         actions = QtWidgets.QWidget(self)
         row = apply_margins(QtWidgets.QHBoxLayout(actions), margins=None, spacing=tokens.SPACE_SM)
-        caption = QtWidgets.QLabel(LABEL_ICON_FIELD.label)
+        caption = muted_label(LABEL_ICON_FIELD.label)
         caption.setToolTip(LABEL_ICON_FIELD.tooltip)
         self.preview = QtWidgets.QLabel()
         self.preview.setFixedSize(tokens.LABEL_ICON_PREVIEW_SIZE, tokens.LABEL_ICON_PREVIEW_SIZE)
@@ -42,7 +43,7 @@ class LabelIconEditor(WrappingWidget):
         self.display.currentIndexChanged.connect(lambda index: self.displayChanged.emit(bool(index)))
         display_group = QtWidgets.QWidget(self)
         display_row = apply_margins(QtWidgets.QHBoxLayout(display_group), margins=None, spacing=tokens.SPACE_SM)
-        display_caption = QtWidgets.QLabel(LABEL_ICON_ONLY_FIELD.label)
+        display_caption = muted_label(LABEL_ICON_ONLY_FIELD.label)
         display_caption.setToolTip(LABEL_ICON_ONLY_FIELD.tooltip)
         display_row.addWidget(display_caption)
         display_row.addWidget(self.display, 1)

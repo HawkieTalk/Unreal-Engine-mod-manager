@@ -24,16 +24,30 @@ def run_gui() -> int:
         print(t('pyside6_is_required_for_the_gui_install_dependencies_with_pip_install_r_'))
         return 2
 
-    from ..storage import load_config
+    from .single_instance import SingleInstance
 
-    cfg = load_config()
-    from ..i18n import setup
-    setup(cfg.get("gui_language", "en"))
-    apply_ui_scale(cfg)
+    try:
+        with SingleInstance() as instance:
+            if not instance.acquire_or_activate():
+                return 0
+            from ..i18n import setup
+            from ..storage import load_config
 
-    from .app import start
+            cfg = load_config()
+            setup(cfg.get("gui_language", "en"))
+            apply_ui_scale(cfg)
 
-    return start()
+            from .app import start
+
+            return start(instance)
+    except OSError as error:
+        from PySide6 import QtWidgets
+
+        from .dialogs import prompts
+
+        app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
+        prompts.show_error(app.activeWindow(), t("gui_startup_error"), t("gui_startup_error_message", reason=error))
+        return 1
 
 
 __all__ = ["apply_ui_scale", "qt_available", "run_gui"]

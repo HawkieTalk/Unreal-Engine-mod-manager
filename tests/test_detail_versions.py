@@ -114,8 +114,24 @@ class DetailVersionsWidgetTests(unittest.TestCase):
         self.assertEqual(self.widget.status.x(), edit.geometry().right() + 1 + tokens.SPACE_SM)
 
     def test_status_selector_preserves_current_status_and_emits_clear(self):
-        self.assertEqual(self.widget.status.currentData(), "issues")
-        self.widget.status.setCurrentIndex(0)
+        status = self.widget.status
+        self.assertEqual(status.currentData(), "issues")
+        self.assertEqual(status.width(), tokens.ICON_BUTTON_SIZE)
+        self.assertEqual(status.accessibleName(), t("version_status"))
+        self.assertIn(t("version_status_issues"), status.toolTip())
+        labels = [t(key) for key in ("version_status_clear", "version_status_works",
+                                     "version_status_issues", "version_status_crashes")]
+        self.assertEqual([status.itemText(index) for index in range(status.count())], labels)
+        for index in range(status.count()):
+            self.assertFalse(status.itemIcon(index).isNull())
+        self.widget.show()
+        status.setFocus()
+        QtTest.QTest.keyClick(status, QtCore.Qt.Key_F4)
+        self.assertTrue(status.view().isVisible())
+        QtTest.QTest.keyClick(status.view(), QtCore.Qt.Key_Home)
+        QtTest.QTest.keyClick(status.view(), QtCore.Qt.Key_Return)
+        self.assertFalse(status.view().isVisible())
+        self.assertIn(t("version_status_clear"), status.toolTip())
         self.assertEqual(self.calls["status"], [""])
 
     def test_single_version_cannot_open_a_menu_but_can_be_edited(self):

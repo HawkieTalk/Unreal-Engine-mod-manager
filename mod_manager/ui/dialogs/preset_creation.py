@@ -5,6 +5,7 @@ from PySide6 import QtCore, QtGui, QtWidgets
 from ...i18n import t
 from ...labels import label_names
 from ..theme import tokens
+from ..widgets.section import muted_label
 from ..widgets.style_utils import apply_margins
 
 
@@ -49,7 +50,7 @@ class PresetCreationDialog(QtWidgets.QDialog):
         self.name_edit = QtWidgets.QLineEdit(self)
         self.name_edit.setPlaceholderText(t("preset_name"))
         self.name_edit.setAccessibleName(t("preset_name"))
-        name_label = QtWidgets.QLabel(t("preset_name"), self)
+        name_label = muted_label(t("preset_name"), self)
         name_label.setBuddy(self.name_edit)
         self.view = QtWidgets.QTreeView(self)
         self.view.setAccessibleName(t("mods"))

@@ -11,7 +11,7 @@ from .duration_spin_box import DurationSpinBox
 from .shortcut_editor import ShortcutSettings
 from ..theme import tokens
 from .buttons import icon_button
-from .section import section_title_label
+from .section import muted_label, section_title_label
 from .select import select_box
 from .style_utils import apply_margins, expanding_size_policy, fixed_size_policy, set_variant
 
@@ -175,7 +175,7 @@ class FormBuilder:
         if spec.kind not in {PATH, TEXT, SHORTCUTS}:
             row.addStretch(1)
 
-        label = QtWidgets.QLabel(spec.label, self.host)
+        label = muted_label(spec.label, self.host)
         label.setToolTip(spec.tooltip)
         if spec.uses_spin_box:
             label.setBuddy(field)
@@ -236,7 +236,9 @@ class FormBuilder:
         return first_field, second_field
 
     def add_widget(self, label: str, widget: QtWidgets.QWidget) -> QtWidgets.QWidget:
-        self._form_layout().addRow(label, widget)
+        caption = muted_label(label, self.host)
+        caption.setBuddy(widget)
+        self._form_layout().addRow(caption, widget)
         return widget
 
     def add_row_widget(self, widget: QtWidgets.QWidget) -> QtWidgets.QWidget:

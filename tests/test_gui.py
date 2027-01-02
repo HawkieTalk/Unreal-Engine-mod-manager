@@ -21,6 +21,8 @@ try:
     from PySide6 import QtCore, QtGui, QtTest, QtWidgets
 
     from mod_manager.ui.dialogs.game_profile import GameProfileDialog
+    from mod_manager.ui.widgets.buttons import icon_button
+    from mod_manager.ui.widgets.detail_view import DetailPanel
 except ModuleNotFoundError:
     QtCore = None
     QtGui = None
@@ -213,15 +215,20 @@ class GuiTests(unittest.TestCase):
         remove.assert_called_once_with(self.window.cfg, ["combat.pak", "ui.pak"])
 
     def test_single_mod_detail_exposes_favorite_action(self):
-        self.window.current_mod_favorites = set()
-        self.window._refresh_mod_detail(self.mods[0])
-        labels = [button.toolTip() for button in self.window.detail_frame.findChildren(QtWidgets.QPushButton)]
-        self.assertIn("Add to favorites", labels)
-
-        self.window.current_mod_favorites = {"combat.pak"}
-        self.window._refresh_mod_detail(self.mods[0])
-        labels = [button.toolTip() for button in self.window.detail_frame.findChildren(QtWidgets.QPushButton)]
-        self.assertIn("Remove from favorites", labels)
+        for checked, tooltip in ((False, "Add to favorites"), (True, "Remove from favorites")):
+            with self.subTest(checked=checked):
+                self.window.current_mod_favorites = {"combat.pak"} if checked else set()
+                self.window._refresh_mod_detail(self.mods[0])
+                button = next(button for button in self.window.detail_frame.findChildren(QtWidgets.QPushButton)
+                              if button.isVisibleTo(self.window.detail_frame) and button.toolTip() == tooltip)
+                self.assertEqual(button.accessibleName(), tooltip)
+                self.assertEqual(button.text(), "")
+                self.assertFalse(button.icon().isNull())
+                self.assertTrue(button.isCheckable())
+                self.assertEqual(button.isChecked(), checked)
+                with patch.object(self.window, "_toggle_favorite_name") as toggle:
+                    button.click()
+                toggle.assert_called_once_with("combat.pak")
 
     def test_filter_boxes_use_popup_completion_without_inline_autofill(self):
         for box in (self.window.search_box, self.window.label_filter_box):
@@ -473,27 +480,63 @@ class GuiTests(unittest.TestCase):
         QtCore.QCoreApplication.sendPostedEvents(None, QtCore.QEvent.DeferredDelete)
         texts = self.widget_texts(self.window.detail_frame)
         self.assertIn("Installed", texts)
-        self.assertIn("Uninstall", texts)
         self.assertNotIn("State", texts)
 
         with patch.object(self.window, "_toggle_selected_indexes") as toggle:
-            buttons = [widget for widget in self.window.detail_frame.findChildren(QtWidgets.QPushButton) if widget.text() == "Uninstall"]
+            buttons = [widget for widget in self.window.detail_frame.findChildren(QtWidgets.QPushButton)
+                       if widget.accessibleName() == "Uninstall"]
             self.assertEqual(len(buttons), 1)
+            self.assertEqual(buttons[0].toolTip(), "Uninstall this mod")
+            self.assertEqual(buttons[0].text(), "")
+            self.assertFalse(buttons[0].icon().isNull())
             buttons[0].click()
 
         toggle.assert_called_once_with([1], "uninstall")
 
-    def test_single_mod_detail_shows_created_date_with_last_managed(self):
-        self.window.current_mod_records["combat.pak"]["created_date"] = "2026-01-01 09:00:00"
-        self.assertTrue(self.window._dates_fit_on_one_row("2026-01-01 10:00:00", "2026-01-01 09:00:00", 900))
-        self.assertFalse(self.window._dates_fit_on_one_row("2026-01-01 10:00:00", "2026-01-01 09:00:00", 180))
+    def test_single_mod_detail_omits_each_missing_date(self):
+        timestamps = {"last_managed": "2026-01-01 10:00:00", "created_date": "2026-01-01 09:00:00"}
+        for keys in ((), ("last_managed",), ("created_date",), tuple(timestamps)):
+            with self.subTest(keys=keys):
+                self.window.current_mod_records["combat.pak"] = {key: timestamps[key] for key in keys}
+                self.window._refresh_mod_detail(self.mods[0])
+                QtCore.QCoreApplication.sendPostedEvents(None, QtCore.QEvent.DeferredDelete)
+                texts = self.widget_texts(self.window.detail_frame)
+                for key, caption in (("last_managed", "Last managed"), ("created_date", "Created")):
+                    self.assertEqual(caption in texts, key in keys)
+                    self.assertEqual(timestamps[key] in texts, key in keys)
 
-        self.window._refresh_mod_detail(self.mods[0])
-        texts = self.widget_texts(self.window.detail_frame)
-        self.assertIn("Last managed", texts)
-        self.assertIn("2026-01-01 10:00:00", texts)
-        self.assertIn("Created", texts)
-        self.assertIn("2026-01-01 09:00:00", texts)
+    def test_single_mod_details_actions_and_dates_share_a_responsive_row(self):
+        panel = DetailPanel()
+        self.addCleanup(dispose, panel)
+        favorite = icon_button("favorite", "Add to favorites")
+        install = icon_button("install", "Install")
+        panel.add_mod_actions("Installed", favorite, install, lambda: None, [
+            ("Last managed", "2026-01-01 10:00:00"), ("Created", "2026-01-01 09:00:00"),
+        ])
+        panel.resize(1280, 400)
+        panel.show()
+        self.qt_app.processEvents()
+        labels = {label.text(): label for label in panel.frame.findChildren(QtWidgets.QLabel)}
+        host = favorite.parentWidget()
+        buttons = host.findChildren(QtWidgets.QPushButton)
+        self.assertEqual(len(buttons), 3)
+        cells = [labels["Installed"], *buttons, labels["Last managed"].parentWidget(),
+                 labels["Created"].parentWidget()]
+        self.assertLess(
+            max(cell.y() for cell in cells), min(cell.geometry().bottom() for cell in cells),
+            (panel.size(), panel.viewport().size(), host.size(),
+             [(cell.geometry(), cell.sizeHint()) for cell in cells]),
+        )
+        self.assertEqual([labels[name].property("variant") for name in ("Last managed", "Created")],
+                         ["muted", "muted"])
+        panel.resize(260, panel.height())
+        self.qt_app.processEvents()
+        self.assertGreater(cells[-1].geometry().top(), favorite.geometry().top())
+        for cell in cells:
+            self.assertTrue(host.rect().contains(cell.geometry()), cell.geometry())
+        panel.resize(1280, panel.height())
+        self.qt_app.processEvents()
+        self.assertLess(max(cell.y() for cell in cells), min(cell.geometry().bottom() for cell in cells))
 
     def test_multi_select_detail_shows_installed_counts_and_options(self):
         self.window._set_view_mode("tiles")
@@ -686,7 +729,8 @@ class GuiTests(unittest.TestCase):
         self.assertFalse(self.window.order_direction_button.icon().isNull())
 
         self.window._refresh_mod_detail(self.mods[0])
-        uninstall = [widget for widget in self.window.detail_frame.findChildren(QtWidgets.QPushButton) if widget.text() == "Uninstall"][0]
+        uninstall = next(widget for widget in self.window.detail_frame.findChildren(QtWidgets.QPushButton)
+                         if widget.accessibleName() == "Uninstall")
         self.assertFalse(uninstall.icon().isNull())
         self.assertTrue(uninstall.toolTip())
         import_button = self.window.mods_toolbar.button("import_files")

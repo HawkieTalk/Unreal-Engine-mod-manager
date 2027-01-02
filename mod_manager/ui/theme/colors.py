@@ -9,6 +9,10 @@ FALLBACK_ACCENT = "#2563eb"
 FALLBACK_TEXT = "#111827"
 STATE_OK = "#16a34a"
 STATE_BAD = "#dc2626"
+COMPATIBILITY_ICON_COLORS = {
+    "light": {"working": "#16733a", "issues": "#865303", "crashes": "#b72222"},
+    "dark": {"working": "#63dd84", "issues": "#ffca70", "crashes": "#ff8b8b"},
+}
 LABEL_CHIP_SHADE = "#000000"
 PANEL_COVER_BACKGROUND = "#000000"
 PANEL_COVER_ALPHA = 168
