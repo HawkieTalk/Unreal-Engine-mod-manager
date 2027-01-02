@@ -3,7 +3,8 @@ from __future__ import annotations
 import unittest
 
 from mod_manager.i18n import t
-from mod_manager.ui.theme import tokens
+from mod_manager.ui.theme import colors, tokens
+from mod_manager.ui.theme.stylesheet import build_stylesheet
 from tests.qt_support import dispose, qt_app, qt_available
 
 if qt_available():
@@ -107,11 +108,28 @@ class DetailVersionsWidgetTests(unittest.TestCase):
         self.widget.resize(2 * width, self.widget.height())
         self.app.processEvents()
         self.assertEqual(button.width(), compact_width)
-        edit = next(control for control in self.widget.findChildren(QtWidgets.QPushButton)
-                    if control.property("iconName") == "edit")
-        self.assertEqual(button.x(), 0)
-        self.assertEqual(edit.x(), button.geometry().right() + 1 + tokens.SPACE_SM)
-        self.assertEqual(self.widget.status.x(), edit.geometry().right() + 1 + tokens.SPACE_SM)
+        edit = self.widget.edit_button
+        self.assertTrue(button.geometry().contains(edit.geometry()))
+        self.assertEqual(edit.geometry().right(), button.geometry().right())
+        self.assertEqual(self.widget.status.x(), button.mapTo(self.widget, QtCore.QPoint()).x()
+                         + button.width() + tokens.SPACE_SM)
+
+    def test_version_edit_overlay_reveals_without_moving_the_controls(self):
+        self.widget.show()
+        button, edit, status = self.widget.version_button, self.widget.edit_button, self.widget.status
+        status.setFocus()
+        edit_center = edit.mapTo(self.widget, edit.rect().center())
+        QtTest.QTest.mouseMove(self.widget, status.geometry().center())
+        self.app.processEvents()
+        self.assertIs(self.widget.childAt(edit_center), button)
+        before = [control.geometry() for control in (button, edit, status)]
+        QtTest.QTest.mouseMove(self.widget, button.mapTo(self.widget, button.rect().center()))
+        self.app.processEvents()
+        self.assertIs(self.widget.childAt(edit_center), edit)
+        self.assertEqual([control.geometry() for control in (button, edit, status)], before)
+        QtTest.QTest.mouseClick(edit, QtCore.Qt.LeftButton)
+        self.assertEqual(self.calls["edit"], ["legacy"])
+        self.assertFalse(self.widget.version_menu.isVisible())
 
     def test_status_selector_preserves_current_status_and_emits_clear(self):
         status = self.widget.status
@@ -134,6 +152,28 @@ class DetailVersionsWidgetTests(unittest.TestCase):
         self.assertIn(t("version_status_clear"), status.toolTip())
         self.assertEqual(self.calls["status"], [""])
 
+    def test_status_popup_highlight_has_matching_horizontal_insets(self):
+        theme = colors.build_palette("dark")
+        self.widget.setStyleSheet(build_stylesheet(theme))
+        self.widget.show()
+        status = self.widget.status
+        status.showPopup()
+        self.app.processEvents()
+        view = status.view()
+        self.assertTrue(view.isVisible())
+        viewport = view.viewport()
+        row = view.visualRect(view.currentIndex())
+        image = viewport.grab().toImage()
+        scale = image.devicePixelRatio()
+        y = int((row.top() + 1) * scale)
+        background = image.pixelColor(0, y)
+        selected = [x for x in range(image.width()) if image.pixelColor(x, y) != background]
+        self.assertTrue(selected)
+        self.assertEqual(selected[0], int(tokens.SPACE_SM * scale))
+        self.assertLessEqual(abs(selected[0] - (image.width() - selected[-1] - 1)), 1,
+                             (row, image.width(), selected[0], selected[-1]))
+        status.hidePopup()
+
     def test_single_version_cannot_open_a_menu_but_can_be_edited(self):
         widget = DetailVersionsWidget(
             self.versions[:1], "legacy", self.calls["activate"].append, self.calls["edit"].append,
@@ -145,10 +185,15 @@ class DetailVersionsWidgetTests(unittest.TestCase):
         self.assertIsNone(widget.version_menu)
         widget.version_button.click()
         self.assertEqual(self.calls["activate"], [])
-        edit = next(button for button in widget.findChildren(QtWidgets.QPushButton)
-                    if button.property("iconName") == "edit")
+        widget.show()
+        widget.status.setFocus()
+        self.app.processEvents()
+        edit = widget.edit_button
         self.assertTrue(edit.isEnabled())
-        edit.click()
+        QtTest.QTest.keyClick(widget.status, QtCore.Qt.Key_Backtab)
+        self.assertTrue(edit.hasFocus())
+        self.assertIs(widget.childAt(edit.mapTo(widget, edit.rect().center())), edit)
+        QtTest.QTest.keyClick(edit, QtCore.Qt.Key_Space)
         self.assertEqual(self.calls["edit"], ["legacy"])
         self.assertTrue(widget.status.isEnabled())
 
@@ -158,6 +203,7 @@ class DetailVersionsWidgetTests(unittest.TestCase):
         widget = DetailVersionsWidget(versions, "legacy", lambda _version_id: None, lambda _version_id: None,
                                       lambda _version_id: None, lambda _status: None)
         self.addCleanup(dispose, widget)
+        widget.setStyleSheet(build_stylesheet(colors.build_palette("light")))
         font = widget.font()
         font.setPointSize(20)
         widget.setFont(font)
@@ -169,11 +215,14 @@ class DetailVersionsWidgetTests(unittest.TestCase):
         self.assertIn(full_label, active.accessibleName())
         self.assertIn(full_label, active.toolTip())
         self.assertIn("…", active.text(), active.geometry())
-        edit = next(button for button in widget.findChildren(QtWidgets.QPushButton)
-                    if button.property("iconName") == "edit")
+        edit = widget.edit_button
         for control in (active, edit, widget.status):
-            bounds = QtCore.QRect(control.mapTo(widget.meta_row, QtCore.QPoint()), control.size())
-            self.assertTrue(widget.meta_row.rect().contains(bounds), bounds)
+            bounds = QtCore.QRect(control.mapTo(widget, QtCore.QPoint()), control.size())
+            self.assertTrue(widget.rect().contains(bounds), bounds)
+        style_option = QtWidgets.QStyleOptionButton()
+        active.initStyleOption(style_option)
+        content = active.style().subElementRect(QtWidgets.QStyle.SE_PushButtonContents, style_option, active)
+        self.assertLess(content.right(), edit.x())
         wide_width = active.fontMetrics().horizontalAdvance(full_label) + 2 * tokens.DETAIL_PANEL_MIN_WIDTH
         widget.resize(wide_width, widget.height())
         self.app.processEvents()

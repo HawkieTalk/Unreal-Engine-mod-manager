@@ -26,9 +26,10 @@ class WrappingWidget(QtWidgets.QWidget):
 
 
 class FlowLayout(QtWidgets.QLayout):
-    def __init__(self, parent=None, constrain_items: bool = False):
+    def __init__(self, parent=None, constrain_items: bool = False, *, center_rows: bool = False):
         super().__init__(parent)
         self.constrain_items = constrain_items
+        self.center_rows = center_rows
         self._items: list[QtWidgets.QLayoutItem] = []
         self.setContentsMargins(0, 0, 0, 0)
         self.setSpacing(tokens.SPACE_LG)
@@ -97,18 +98,20 @@ class FlowLayout(QtWidgets.QLayout):
             total_weight = sum(weights)
             if total_weight:
                 widths = [width + remaining * weight // total_weight for width, weight in zip(widths, weights)]
-            height = max(
+            heights = [
                 max(item.minimumSize().height(), item.heightForWidth(width))
                 if self.constrain_items and item.hasHeightForWidth() else item.sizeHint().height()
                 for item, width in zip(row, widths)
-            )
+            ]
+            height = max(heights)
             x = rect.x()
             for index, item in enumerate(row):
                 width = widths[index]
                 if not total_weight and index == len(row) - 1 and item.widget().property("alignTrailing"):
                     x += remaining
                 if apply:
-                    item.setGeometry(QtCore.QRect(x, y, width, height))
+                    item_height = heights[index] if self.center_rows else height
+                    item.setGeometry(QtCore.QRect(x, y + (height - item_height) // 2, width, item_height))
                 x += width + self.spacing()
             y += height + self.spacing()
         return max(0, y - rect.y() - self.spacing())

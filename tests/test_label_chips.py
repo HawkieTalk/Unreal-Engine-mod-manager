@@ -174,15 +174,37 @@ class LabelArtworkGuiTests(unittest.TestCase):
         labels = DetailLabels([(name, 2, False) for name in ("Artwork", "Icon only", "Plain")], 2,
                               lambda: None, lambda: None, lambda _name: None, lambda _name: None, lambda _name: None)
         panel.add_widget(labels)
-        panel.resize(280, 400)
+        panel.resize(1000, 400)
         panel.show()
         self.app.processEvents()
+        buttons = labels.findChildren(QtWidgets.QPushButton)
+        caption = labels.findChild(QtWidgets.QLabel)
+        self.assertEqual(caption.property("variant"), "muted")
+        separator = next(frame for frame in labels.findChildren(QtWidgets.QFrame)
+                         if frame.frameShape() == QtWidgets.QFrame.VLine)
+        first_chip = next(button for button in buttons if button.accessibleName() == "Artwork (2/2)")
+        assignment = next(button for button in buttons if button.accessibleName() == t("assign_label"))
+        chip_action = next(button for button in first_chip.parentWidget().findChildren(QtWidgets.QPushButton)
+                           if button.accessibleName() == t("remove_label"))
+
+        def bounds(widget):
+            return QtCore.QRect(widget.mapTo(labels, QtCore.QPoint()), widget.size())
+
+        self.assertLess(bounds(assignment).right(), bounds(separator).left())
+        self.assertLess(bounds(separator).right(), bounds(first_chip).left())
+        wide_centers = [bounds(widget).center().y() for widget in (caption, separator, *buttons)]
+        self.assertLessEqual(max(wide_centers) - min(wide_centers), 1,
+                             (labels.size(), [(widget.accessibleName(), bounds(widget), widget.sizeHint())
+                                              for widget in (caption, separator, *buttons)]))
         for width in (280, 500, 240):
             panel.resize(width, 400)
             self.app.processEvents()
             self.assertGreaterEqual(labels.height(), labels.heightForWidth(labels.width()))
-            for button in labels.findChildren(QtWidgets.QPushButton):
-                self.assertTrue(labels.rect().contains(QtCore.QRect(button.mapTo(labels, QtCore.QPoint()), button.size())))
+            self.assertLessEqual(abs(bounds(separator).center().y() - bounds(first_chip).center().y()), 1)
+            self.assertLessEqual(abs(bounds(chip_action).center().y() - bounds(first_chip).center().y()), 1)
+            for widget in (separator, *buttons):
+                self.assertTrue(labels.rect().contains(bounds(widget)), bounds(widget))
+        self.assertGreater(max(bounds(button).center().y() for button in buttons), bounds(caption).center().y())
 
 
 class LabelChipWindowTests(WindowTestCase):

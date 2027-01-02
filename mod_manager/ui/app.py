@@ -1341,6 +1341,7 @@ class ModManagerGui(QtWidgets.QMainWindow):
             return
         self.detail_scroll.add_heading(
             mod.display_name, self.details_button.click, self._rename_selected_mod, self._open_mod_settings,
+            versions=self.detail_versions.controls_for(mod),
         )
         status = "installed_mods" if mod.installed else "not_installed_mods"
         if mod.partially_installed:
@@ -1350,7 +1351,6 @@ class ModManagerGui(QtWidgets.QMainWindow):
             self._detail_dates(mod),
         )
         self._detail_label_row()
-        self.detail_versions.refresh(mod)
         if mod.files:
             self._detail_row(t('grouped_files'), ", ".join(f.src.name for f in mod.files))
         self._detail_path_row(t('source'), mod.src)

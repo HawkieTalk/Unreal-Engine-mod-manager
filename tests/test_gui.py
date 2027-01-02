@@ -12,6 +12,7 @@ from tests.qt_support import dispose, qt_app
 from tests.gui_background import inline_background, synthetic_snapshot
 
 from mod_manager.models import ModItem, OperationItem, OperationResult
+from mod_manager.i18n import t
 from tests.window_fixture import FAKE_DEST as _FAKE_DEST
 from tests.window_fixture import FAKE_SRC as _FAKE_SRC
 from tests.window_fixture import base_config
@@ -23,6 +24,7 @@ try:
     from mod_manager.ui.dialogs.game_profile import GameProfileDialog
     from mod_manager.ui.widgets.buttons import icon_button
     from mod_manager.ui.widgets.detail_view import DetailPanel
+    from mod_manager.ui.widgets.detail_versions import DetailVersionsWidget
 except ModuleNotFoundError:
     QtCore = None
     QtGui = None
@@ -481,6 +483,8 @@ class GuiTests(unittest.TestCase):
         texts = self.widget_texts(self.window.detail_frame)
         self.assertIn("Installed", texts)
         self.assertNotIn("State", texts)
+        heading = self.window.detail_layout.itemAt(0).widget()
+        self.assertIsNotNone(heading.findChild(DetailVersionsWidget))
 
         with patch.object(self.window, "_toggle_selected_indexes") as toggle:
             buttons = [widget for widget in self.window.detail_frame.findChildren(QtWidgets.QPushButton)
@@ -513,6 +517,7 @@ class GuiTests(unittest.TestCase):
         panel.add_mod_actions("Installed", favorite, install, lambda: None, [
             ("Last managed", "2026-01-01 10:00:00"), ("Created", "2026-01-01 09:00:00"),
         ])
+        panel.add_path_row(t("source"), _FAKE_SRC, lambda _path: None)
         panel.resize(1280, 400)
         panel.show()
         self.qt_app.processEvents()
@@ -527,16 +532,63 @@ class GuiTests(unittest.TestCase):
             (panel.size(), panel.viewport().size(), host.size(),
              [(cell.geometry(), cell.sizeHint()) for cell in cells]),
         )
-        self.assertEqual([labels[name].property("variant") for name in ("Last managed", "Created")],
-                         ["muted", "muted"])
+        self.assertEqual(
+            [labels[name].property("variant") for name in ("Installed", "Last managed", "Created")],
+            [labels[t("source")].property("variant")] * 3,
+        )
+        centers = [cell.geometry().center().y() for cell in cells]
+        self.assertLessEqual(max(centers) - min(centers), 1)
         panel.resize(260, panel.height())
         self.qt_app.processEvents()
         self.assertGreater(cells[-1].geometry().top(), favorite.geometry().top())
         for cell in cells:
             self.assertTrue(host.rect().contains(cell.geometry()), cell.geometry())
+        for caption, date in (("Last managed", "2026-01-01 10:00:00"), ("Created", "2026-01-01 09:00:00")):
+            self.assertIs(labels[caption].parentWidget(), labels[date].parentWidget())
+            self.assertLessEqual(abs(labels[caption].geometry().center().y()
+                                     - labels[date].geometry().center().y()), 1)
         panel.resize(1280, panel.height())
         self.qt_app.processEvents()
         self.assertLess(max(cell.y() for cell in cells), min(cell.geometry().bottom() for cell in cells))
+
+    def test_details_heading_wraps_versions_together_and_keeps_close_reachable(self):
+        panel = DetailPanel()
+        self.addCleanup(dispose, panel)
+        closed = []
+        versions = DetailVersionsWidget(
+            [{"id": "current", "number": "1.2.3", "active": True}], "current",
+            lambda _version_id: None, lambda _version_id: None, lambda _version_id: None,
+            lambda _status: None,
+        )
+        panel.add_heading(
+            "An extended title for the selected mod", lambda: closed.append(True), lambda: None, lambda: None,
+            versions=versions,
+        )
+        panel.resize(740, 400)
+        panel.show()
+        self.qt_app.processEvents()
+        settings = next(button for button in panel.findChildren(QtWidgets.QPushButton)
+                        if button.accessibleName() == t("mod_settings"))
+        close = next(button for button in panel.findChildren(QtWidgets.QPushButton)
+                     if button.accessibleName() == t("hide_details"))
+        separator = versions.findChild(QtWidgets.QFrame)
+
+        def bounds(widget):
+            return QtCore.QRect(widget.mapTo(panel.viewport(), QtCore.QPoint()), widget.size())
+
+        self.assertLessEqual(abs(bounds(settings).center().y() - bounds(versions.status).center().y()), 1)
+        self.assertLess(bounds(settings).right(), bounds(separator).left())
+        self.assertLess(bounds(separator).right(), bounds(versions.version_button).left())
+        self.assertLess(bounds(versions.status).right(), bounds(close).left())
+        panel.resize(tokens.DETAIL_PANEL_MIN_WIDTH, panel.height())
+        self.qt_app.processEvents()
+        self.assertLess(bounds(close).center().y(), bounds(versions.status).center().y())
+        self.assertLessEqual(abs(bounds(versions.version_button).center().y()
+                                 - bounds(versions.status).center().y()), 1)
+        for control in (close, separator, versions.version_button, versions.status):
+            self.assertTrue(panel.viewport().rect().contains(bounds(control)), bounds(control))
+        QtTest.QTest.mouseClick(close, QtCore.Qt.LeftButton)
+        self.assertEqual(closed, [True])
 
     def test_multi_select_detail_shows_installed_counts_and_options(self):
         self.window._set_view_mode("tiles")

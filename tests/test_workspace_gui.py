@@ -12,6 +12,7 @@ if qt_available():
 
     from mod_manager.ui.app import ModManagerGui
     from mod_manager.ui.theme import tokens
+    from mod_manager.ui.widgets.detail_versions import DetailVersionsWidget
 
 
 @unittest.skipUnless(qt_available(), "PySide6 is not installed")
@@ -160,17 +161,24 @@ class WorkspaceGuiTests(WindowTestCase):
         self.select_mod_rows(0)
         self.qt_app.processEvents()
         QtCore.QCoreApplication.sendPostedEvents(None, QtCore.QEvent.DeferredDelete)
-        buttons = self.window.detail_frame.findChildren(QtWidgets.QPushButton)
-        rectangles = []
+        frame = self.window.detail_frame
+        buttons = frame.findChildren(QtWidgets.QPushButton)
+        versions = frame.findChild(DetailVersionsWidget)
+        self.assertIsNotNone(versions)
+        overlay = {versions.version_button, versions.edit_button}
+        rectangles = {}
         for button in buttons:
             self.assertGreaterEqual(button.height(), button.minimumSizeHint().height())
-            origin = button.mapTo(self.window.detail_frame, QtCore.QPoint())
+            origin = button.mapTo(frame, QtCore.QPoint())
             rectangle = QtCore.QRect(origin, button.size())
-            self.assertTrue(self.window.detail_frame.rect().contains(rectangle))
-            for previous in rectangles:
-                self.assertFalse(rectangle.intersects(previous))
-            rectangles.append(rectangle)
-        self.assertGreaterEqual(self.window.detail_frame.height(), self.window.detail_layout.minimumSize().height())
+            self.assertTrue(frame.rect().contains(rectangle))
+            for previous_button, previous_rectangle in rectangles.items():
+                if {button, previous_button} != overlay:
+                    self.assertFalse(rectangle.intersects(previous_rectangle),
+                                     (button.accessibleName(), previous_button.accessibleName()))
+            rectangles[button] = rectangle
+        self.assertTrue(rectangles[versions.version_button].contains(rectangles[versions.edit_button]))
+        self.assertGreaterEqual(frame.height(), self.window.detail_layout.minimumSize().height())
 
     def test_library_file_paste_keeps_working_with_search_focused(self):
         self.window.show()

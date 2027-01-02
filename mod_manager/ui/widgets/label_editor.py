@@ -13,8 +13,8 @@ from .select import select_box
 from .style_utils import apply_margins
 from .toolbar import IconToolbar
 from .completer import FullTextDelegate
-from .label_fragments import FragmentDraft, FragmentEditor
-from .label_fields import LabelFields
+from .label_fragments import FragmentDraft, FragmentEditor, FragmentSearchHeader
+from .label_fields import LabelFields, LabelNameEdit
 from .label_icon_editor import LabelIconEditor
 from .label_lists import LabelListView, LabelMatchesModel, matching_mods_view, update_label_item
 from .buttons import icon_button
@@ -80,21 +80,23 @@ class LabelEditor(QtWidgets.QWidget):
         self.list_model = QtGui.QStandardItemModel(self)
         self.list_view.setModel(self.list_model)
         self.details = DetailPanel()
-        self.name_edit = QtWidgets.QLineEdit()
+        self.name_edit = LabelNameEdit()
         self.mode_box = select_box()
         self.mode_box.addItems(LABEL_MODE_FIELD.choices)
         self.terms_edit = FragmentEditor()
         self.details.add_heading(t('label_settings'))
-        self.fields = LabelFields(self.name_edit, self.mode_box)
+        self.artwork = LabelIconEditor(self)
+        self.fields = LabelFields(self.name_edit, self.mode_box, self.artwork.groups)
         self.details.add_widget(self.fields)
-        self.artwork = LabelIconEditor()
-        self.details.add_widget(self.artwork)
+        self.search_edit = QtWidgets.QLineEdit()
+        search_name = t('find_mods_in_the_lists_below')
+        self.search_edit.setPlaceholderText(search_name)
+        self.search_edit.setToolTip(t('search_the_complete_mod_catalog_and_matching_mods_by_name'))
+        self.search_edit.setAccessibleName(search_name)
+        self.fragment_header = FragmentSearchHeader(self.terms_edit.take_header(), self.search_edit)
+        self.details.add_widget(self.fragment_header)
         self.details.add_widget(self.terms_edit)
         self.details.layout.setAlignment(QtCore.Qt.Alignment())
-        self.search_edit = QtWidgets.QLineEdit()
-        self.search_edit.setPlaceholderText(t('find_mods_in_the_lists_below'))
-        self.search_edit.setToolTip(t('search_the_complete_mod_catalog_and_matching_mods_by_name'))
-        self.details.add_widget(self.search_edit)
         self.manual_heading = QtWidgets.QLabel(LABEL_MEMBERS_FIELD.label)
         self.manual_heading.setToolTip(LABEL_MEMBERS_FIELD.tooltip)
         self.details.add_widget(self.manual_heading)
@@ -250,7 +252,9 @@ class LabelEditor(QtWidgets.QWidget):
         return view
 
     def set_automatic(self, automatic: bool) -> None:
-        self.terms_edit.setVisible(automatic or self.terms_edit.draft.editing is not None)
+        show_terms = automatic or self.terms_edit.draft.editing is not None
+        self.terms_edit.setVisible(show_terms)
+        self.fragment_header.set_terms_visible(show_terms)
         self.manual_heading.setVisible(not automatic)
         self.manual_view.setVisible(not automatic)
         self.matches_view.setColumnHidden(1, not automatic)

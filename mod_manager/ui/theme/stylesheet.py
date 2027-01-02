@@ -42,6 +42,7 @@ def build_stylesheet(palette: Palette) -> str:
         QPushButton[variant="link"] {{ background: transparent; border-color: transparent; text-align: left; padding-left: 0; }}
         QPushButton[variant="link"]:hover {{ background: {palette.button_hover}; }}
         QPushButton[variant="link"]:focus {{ border-color: {palette.accent}; }}
+        QPushButton[versionEditOverlay="true"] {{ text-align: left; padding-right: {button_h + tokens.ICON_BUTTON_SIZE}px; }}
         QLineEdit, QPlainTextEdit, QTextEdit, QAbstractSpinBox {{
             background: {palette.field}; color: {palette.field_fg}; border: {tokens.BORDER_WIDTH}px solid {palette.field_border};
             border-radius: {tokens.RADIUS_SM}px; padding: {field_v}px {field_h}px;

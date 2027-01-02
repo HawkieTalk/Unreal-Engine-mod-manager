@@ -167,9 +167,11 @@ class TrashGuiTests(CliEnvironment, unittest.TestCase):
 
     def test_details_switch_and_trash_restore_keep_the_selected_version_active(self):
         def details():
-            layout = self.window.detail_layout
-            return next(widget for index in range(layout.count())
-                        if isinstance(widget := layout.itemAt(index).widget(), DetailVersionsWidget))
+            self.app.processEvents()
+            heading = self.window.detail_layout.itemAt(0).widget()
+            versions = heading.findChild(DetailVersionsWidget)
+            self.assertIsNotNone(versions)
+            return versions
 
         self.window.show()
         self.select_mod()

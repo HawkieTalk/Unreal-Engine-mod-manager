@@ -4,12 +4,58 @@ from PySide6 import QtCore, QtWidgets
 
 from ...i18n import t
 from ...settings_schema import LABEL_TERMS_FIELD
+from ..icons import standard_icon
 from ..theme import tokens
 from .flow_layout import FlowLayout
+from .label_fields import text_control_width
 from .segmented_control import SegmentedControl
-from .style_utils import apply_margins
+from .style_utils import apply_margins, vertical_separator
 from .label_rule_draft import FragmentDraft
 from .label_fragment_view import FRAGMENT_MODES, FragmentsModel, FragmentListView, FragmentDelegate
+
+
+class FragmentSearchHeader(QtWidgets.QWidget):
+    def __init__(self, terms: QtWidgets.QWidget, search: QtWidgets.QLineEdit, parent=None):
+        super().__init__(parent)
+        self.terms = terms
+        self.search = search
+        self.separator = vertical_separator(self)
+        self.row = apply_margins(QtWidgets.QBoxLayout(QtWidgets.QBoxLayout.TopToBottom, self), spacing=tokens.SPACE_SM)
+        self.row.addWidget(self.terms, 1)
+        self.row.addWidget(self.separator)
+        self.row.addWidget(self.search)
+        self.setSizePolicy(QtWidgets.QSizePolicy.Preferred, QtWidgets.QSizePolicy.Fixed)
+        self._reflow()
+
+    def set_terms_visible(self, visible: bool) -> None:
+        self.terms.setVisible(visible)
+        self._reflow()
+
+    def _reflow(self) -> None:
+        search_size = self.search.sizeHint()
+        search_width = max(search_size.width(), text_control_width(self.search, self.search.placeholderText()))
+        terms_width = self.terms.sizeHint().width()
+        spacing = self.row.spacing()
+        terms_visible = not self.terms.isHidden()
+        shared_width = terms_width + self.separator.width() + search_width + 2 * spacing
+        shared = terms_visible and self.width() >= shared_width
+        self.search.setMinimumWidth(search_width if shared else 0)
+        self.separator.setVisible(shared)
+        self.row.setDirection(QtWidgets.QBoxLayout.LeftToRight if shared else QtWidgets.QBoxLayout.TopToBottom)
+        height = search_size.height()
+        if terms_visible:
+            terms_height = self.terms.heightForWidth(terms_width if shared else self.width())
+            height = max(height, terms_height, self.separator.height()) if shared else height + spacing + terms_height
+        self.setFixedHeight(height)
+
+    def resizeEvent(self, event) -> None:
+        super().resizeEvent(event)
+        self._reflow()
+
+    def event(self, event) -> bool:
+        if event.type() == QtCore.QEvent.LayoutRequest:
+            self._reflow()
+        return super().event(event)
 
 
 class FragmentEditor(QtWidgets.QWidget):
@@ -44,6 +90,10 @@ class FragmentEditor(QtWidgets.QWidget):
         self.new_edit.setPlaceholderText(t('new_fragment_enter_to_add_another'))
         self.new_edit.setAccessibleName(t('new_name_fragment'))
         self.new_edit.setToolTip(t('fragment_autosave_help'))
+        self.add_fragment = self.new_edit.addAction(standard_icon("submit"), QtWidgets.QLineEdit.TrailingPosition)
+        self.add_fragment.setText(t("add_name_fragment"))
+        self.add_fragment.setVisible(False)
+        self.add_fragment.triggered.connect(self.add_pending)
         self.new_edit.textChanged.connect(self._pending)
         self.new_edit.returnPressed.connect(self.add_pending)
         self.mode_control = SegmentedControl(
@@ -60,16 +110,22 @@ class FragmentEditor(QtWidgets.QWidget):
         input_row = apply_margins(QtWidgets.QHBoxLayout(input_group), margins=None, spacing=tokens.SPACE_SM)
         input_row.addWidget(self.next_id)
         input_row.addWidget(self.new_edit, 1)
-        header = FlowLayout()
+        self.header = QtWidgets.QWidget()
+        self.header.setSizePolicy(QtWidgets.QSizePolicy.Preferred, QtWidgets.QSizePolicy.Fixed)
+        header = FlowLayout(self.header, constrain_items=True)
         header.setSpacing(tokens.SPACE_SM)
         header.addWidget(self.heading)
         header.addWidget(self.mode_control)
         header.addWidget(input_group)
         layout = apply_margins(QtWidgets.QVBoxLayout(self), margins=None, spacing=tokens.SPACE_SM)
-        layout.addLayout(header)
+        layout.addWidget(self.header)
         layout.addWidget(self.view)
         self.model.modelReset.connect(self._update_metrics)
         self._update_metrics()
+
+    def take_header(self) -> QtWidgets.QWidget:
+        self.layout().removeWidget(self.header)
+        return self.header
 
     def _update_metrics(self) -> None:
         values = self.draft.exclusions if self.draft.pending_excluded else self.draft.terms
@@ -98,8 +154,10 @@ class FragmentEditor(QtWidgets.QWidget):
             self.view.doItemsLayout()
             if self.draft.editing is not None:
                 self.view.scrollTo(self.model.index(self.draft.editing, 1))
-            self.layout().invalidate()
-            self.setFixedHeight(self.layout().totalHeightForWidth(self.width()))
+            layout = self.layout()
+            layout.invalidate()
+            height = layout.totalHeightForWidth(self.width()) if layout.hasHeightForWidth() else layout.sizeHint().height()
+            self.setFixedHeight(height)
             self.updateGeometry()
         finally:
             self._fitting = False
@@ -124,6 +182,8 @@ class FragmentEditor(QtWidgets.QWidget):
         super().changeEvent(event)
         if event.type() in (QtCore.QEvent.FontChange, QtCore.QEvent.StyleChange) and hasattr(self, "next_id"):
             self._update_metrics()
+        if event.type() == QtCore.QEvent.PaletteChange and hasattr(self, "add_fragment"):
+            self.add_fragment.setIcon(standard_icon("submit"))
 
     @property
     def draft(self) -> FragmentDraft:
@@ -136,6 +196,7 @@ class FragmentEditor(QtWidgets.QWidget):
         self.model.endResetModel()
         with QtCore.QSignalBlocker(self.new_edit):
             self.new_edit.setText(draft.pending)
+        self._update_submit_visibility()
         self._open_edit()
 
     def _close_edit(self) -> None:
@@ -158,7 +219,11 @@ class FragmentEditor(QtWidgets.QWidget):
 
     def _pending(self, text: str) -> None:
         self.draft.pending = text
+        self._update_submit_visibility()
         self.changed.emit()
+
+    def _update_submit_visibility(self) -> None:
+        self.add_fragment.setVisible(bool(self.draft.pending.strip()))
 
     def set_pending_mode(self, mode: str) -> None:
         excluded = mode == FRAGMENT_MODES[True][0]

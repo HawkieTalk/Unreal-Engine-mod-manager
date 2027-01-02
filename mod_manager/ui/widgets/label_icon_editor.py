@@ -7,47 +7,29 @@ from ...i18n import t
 from ..label_artwork import label_icon
 from ..theme import tokens
 from .buttons import icon_button
-from .flow_layout import FlowLayout, WrappingWidget
-from .section import muted_label
+from .label_fields import label_field_group
 from .select import select_box
-from .style_utils import apply_margins
 
 
-class LabelIconEditor(WrappingWidget):
+class LabelIconEditor(QtCore.QObject):
     chooseRequested = QtCore.Signal()
     removeRequested = QtCore.Signal()
     displayChanged = QtCore.Signal(bool)
 
     def __init__(self, parent=None):
         super().__init__(parent)
-        layout = FlowLayout(self, constrain_items=True)
-        layout.setSpacing(tokens.SPACE_SM)
-        actions = QtWidgets.QWidget(self)
-        row = apply_margins(QtWidgets.QHBoxLayout(actions), margins=None, spacing=tokens.SPACE_SM)
-        caption = muted_label(LABEL_ICON_FIELD.label)
-        caption.setToolTip(LABEL_ICON_FIELD.tooltip)
         self.preview = QtWidgets.QLabel()
         self.preview.setFixedSize(tokens.LABEL_ICON_PREVIEW_SIZE, tokens.LABEL_ICON_PREVIEW_SIZE)
         self.preview.setAlignment(QtCore.Qt.AlignCenter)
         self.choose = icon_button("image", LABEL_ICON_FIELD.tooltip, self.chooseRequested.emit)
         self.remove = icon_button("clear", t("remove_label_icon"), self.removeRequested.emit)
-        row.addWidget(caption)
-        row.addWidget(self.preview)
-        row.addWidget(self.choose)
-        row.addWidget(self.remove)
-        layout.addWidget(actions)
         self.display = select_box()
         self.display.addItems(LABEL_ICON_ONLY_FIELD.choices)
-        self.display.setToolTip(LABEL_ICON_ONLY_FIELD.tooltip)
-        self.display.setAccessibleName(LABEL_ICON_ONLY_FIELD.label)
         self.display.currentIndexChanged.connect(lambda index: self.displayChanged.emit(bool(index)))
-        display_group = QtWidgets.QWidget(self)
-        display_row = apply_margins(QtWidgets.QHBoxLayout(display_group), margins=None, spacing=tokens.SPACE_SM)
-        display_caption = muted_label(LABEL_ICON_ONLY_FIELD.label)
-        display_caption.setToolTip(LABEL_ICON_ONLY_FIELD.tooltip)
-        display_row.addWidget(display_caption)
-        display_row.addWidget(self.display, 1)
-        layout.addWidget(display_group)
+        self.groups = (
+            label_field_group(LABEL_ICON_FIELD, self.preview, self.choose, self.remove),
+            label_field_group(LABEL_ICON_ONLY_FIELD, self.display),
+        )
 
     def set_definition(self, definition):
         with QtCore.QSignalBlocker(self.display):

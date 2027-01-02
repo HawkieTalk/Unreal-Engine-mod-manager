@@ -168,15 +168,12 @@ class DetailPanel(QtWidgets.QScrollArea):
 
     def add_heading(
         self, title: str, on_close: Callable | None = None, on_edit: Callable | None = None,
-        on_settings: Callable | None = None,
+        on_settings: Callable | None = None, *, versions: QtWidgets.QWidget | None = None,
     ) -> None:
         label = QtWidgets.QLabel(title)
         label.setTextFormat(QtCore.Qt.TextFormat.PlainText)
         label.setWordWrap(True)
         label.setMinimumWidth(0)
-        policy = label.sizePolicy()
-        policy.setHorizontalPolicy(QtWidgets.QSizePolicy.Ignored)
-        label.setSizePolicy(policy)
         set_variant(label, "heading")
         font = label.font()
         font.setPointSize(font.pointSize() + tokens.DETAIL_TITLE_FONT_STEP)
@@ -187,12 +184,25 @@ class DetailPanel(QtWidgets.QScrollArea):
             actions.append(icon_button("edit", t("rename_mod_help"), on_edit))
         if on_settings is not None:
             actions.append(icon_button("settings", t("mod_settings_help"), on_settings, accessible_name=t("mod_settings")))
-        if on_close is not None:
-            actions.append(icon_button("remove", t("hide_details"), on_close))
-        if actions:
-            self.add_row(label, *actions)
-        else:
-            self.add_widget(label)
+        close = icon_button("remove", t("hide_details"), on_close) if on_close is not None else None
+        if versions is None:
+            label.setSizePolicy(QtWidgets.QSizePolicy.Ignored, QtWidgets.QSizePolicy.Preferred)
+            if close is not None:
+                actions.append(close)
+            if actions:
+                self.add_row(label, *actions)
+            else:
+                self.add_widget(label)
+            return
+
+        heading = WrappingWidget()
+        row = apply_margins(QtWidgets.QHBoxLayout(heading), spacing=tokens.SPACE_SM)
+        content = self._flow_row([label, *actions, versions])
+        label.setProperty("toolbarStretch", 1)
+        row.addWidget(content, 1)
+        if close is not None:
+            row.addWidget(close, alignment=QtCore.Qt.AlignTop)
+        self.add_widget(heading)
 
     def add_actions(self, buttons: list[QtWidgets.QPushButton]) -> None:
         self.add_flow_row(buttons)
@@ -227,7 +237,7 @@ class DetailPanel(QtWidgets.QScrollArea):
         self, status: str, favorite: QtWidgets.QPushButton, install: QtWidgets.QPushButton, delete: Callable,
         fields: list[tuple[str, str]],
     ) -> None:
-        status_label = QtWidgets.QLabel(status)
+        status_label = muted_label(status)
         status_label.setWordWrap(True)
         self.add_flow_row([
             status_label, favorite, install, delete_mods_button(delete),
@@ -238,13 +248,17 @@ class DetailPanel(QtWidgets.QScrollArea):
         self.add_row(detail_name_label(label), path_button(path, on_click), stretch_last=True)
 
     def add_flow_row(self, widgets: list[QtWidgets.QWidget]) -> QtWidgets.QWidget:
+        return self.add_widget(self._flow_row(widgets))
+
+    @staticmethod
+    def _flow_row(widgets: list[QtWidgets.QWidget]) -> WrappingWidget:
         host = WrappingWidget()
-        layout = FlowLayout(host, constrain_items=True)
+        layout = FlowLayout(host, constrain_items=True, center_rows=True)
         layout.setSpacing(tokens.SPACE_SM)
         for widget in widgets:
             layout.addWidget(widget)
         host.setSizePolicy(QtWidgets.QSizePolicy.Ignored, QtWidgets.QSizePolicy.Preferred)
-        return self.add_widget(host)
+        return host
 
     def add_label_buttons(self, buttons: list[QtWidgets.QPushButton]) -> None:
         if not buttons:
@@ -261,14 +275,13 @@ class DetailPanel(QtWidgets.QScrollArea):
     @staticmethod
     def _inline_field(title: str, value: str) -> QtWidgets.QWidget:
         host = QtWidgets.QWidget()
-        row = FlowLayout(host, constrain_items=True)
-        row.setSpacing(tokens.SPACE_SM)
+        row = apply_margins(QtWidgets.QHBoxLayout(host), spacing=tokens.SPACE_SM)
         label = muted_label(title)
         label.setWordWrap(True)
         text = QtWidgets.QLabel(value)
         text.setWordWrap(True)
-        row.addWidget(label)
-        row.addWidget(text)
+        row.addWidget(label, alignment=QtCore.Qt.AlignVCenter)
+        row.addWidget(text, alignment=QtCore.Qt.AlignVCenter)
         return host
 
     def add_row(self, *widgets, stretch_last: bool = False, trailing_stretch: bool = False):
